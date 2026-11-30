@@ -32,6 +32,8 @@ const api = {
   onFileSelected: (cb) => ipcRenderer.on('file-selected', (_, path) => cb(path)),
   onOpenSettings: (cb) => ipcRenderer.on('open-settings', () => cb()),
   onTranscriptionProgress: (cb) => ipcRenderer.on('transcription-progress', (_, pct) => cb(pct)),
+  /** @param {(seg: {start: number, end: number, text: string}) => void} cb */
+  onTranscriptionSegment: (cb) => ipcRenderer.on('transcription-segment', (_, seg) => cb(seg)),
   listHistory: () => ipcRenderer.invoke('history-list'),
   getHistory: (id) => ipcRenderer.invoke('history-get', id),
   addHistory: (entry) => ipcRenderer.invoke('history-add', entry),

@@ -6,7 +6,7 @@ const os = require('os');
 const { app } = require('electron');
 const { MODEL_FILES, buildWhisperArgs } = require('./whisper-args');
 const { createPeakAccumulator } = require('./peaks');
-const { reflowSegments, removeFillersFromRaw, detectedLanguage } = require('./transcript-text');
+const { parseSegment, reflowSegments, removeFillersFromRaw, detectedLanguage } = require('./transcript-text');
 
 // ffmpeg-static ships a pre-built static binary so users don't need to install
 // ffmpeg separately. In a packaged app the binary lives in app.asar.unpacked
@@ -348,8 +348,10 @@ async function getWaveformPeaks(filePath, bucketCount = 800) {
 }
 
 // Run whisper-cli, streaming stderr for progress events.
-// onProgress(0..100) is called as inference proceeds.
-function runWhisper(wavPath, modelPath, language, includeTimestamps, translate, prompt, removeFillers, onProgress, signal) {
+// onProgress(0..100) is called as inference proceeds, and onSegment with each
+// segment as whisper prints it (a live preview; the result is the final text).
+/** @param {(seg: {start: number, end: number, text: string}) => void} [onSegment] */
+function runWhisper(wavPath, modelPath, language, includeTimestamps, translate, prompt, removeFillers, onProgress, signal, onSegment = () => {}) {
   return new Promise((resolve, reject) => {
     const args = buildWhisperArgs({ modelPath, wavPath, language, includeTimestamps, translate, prompt });
     const proc = spawn(WHISPER_CLI, args, { env: process.env, signal });
@@ -357,7 +359,18 @@ function runWhisper(wavPath, modelPath, language, includeTimestamps, translate, 
     let stdout = '';
     let stderr = '';
 
-    proc.stdout.on('data', (d) => { stdout += d.toString(); });
+    let pending = '';
+    proc.stdout.on('data', (d) => {
+      const chunk = d.toString();
+      stdout += chunk;
+      // Segments can be split across chunks; only parse whole lines.
+      const lines = (pending + chunk).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        const seg = parseSegment(line);
+        if (seg && seg.text) onSegment(seg);
+      }
+    });
 
     proc.stderr.on('data', (d) => {
       const chunk = d.toString();
@@ -412,8 +425,10 @@ function cancelTranscription() {
 /**
  * @param {(pct: number) => void} [onProgress]
  * @param {(pct: number) => void} [onDownload]
+ * @param {(seg: {start: number, end: number, text: string}) => void} [onSegment]
+ *   segment times are relative to the start of the trimmed audio
  */
-async function transcribeAudio(filePath, language, includeTimestamps, model = 'base', translate = false, onProgress = () => {}, onDownload = () => {}, startSec = null, endSec = null, prompt = '', removeFillers = false) {
+async function transcribeAudio(filePath, language, includeTimestamps, model = 'base', translate = false, onProgress = () => {}, onDownload = () => {}, startSec = null, endSec = null, prompt = '', removeFillers = false, onSegment = () => {}) {
   const modelsDir = getModelsDir();
   const modelFile = MODEL_FILES[model] || MODEL_FILES.base;
   const modelPath = path.join(modelsDir, modelFile);
@@ -459,7 +474,7 @@ async function transcribeAudio(filePath, language, includeTimestamps, model = 'b
       // Map whisper's 0-100 into 5-99 so the bar visibly fills but doesn't
       // prematurely hit 100 before we've processed the result.
       onProgress(5 + Math.round(pct * 0.94));
-    }, job.signal);
+    }, job.signal, onSegment);
 
     onProgress(100);
     return transcript;

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { reflowSegments, removeFillers, removeFillersFromRaw, detectedLanguage } = require('../src/transcript-text');
+const { parseSegment, reflowSegments, removeFillers, removeFillersFromRaw, detectedLanguage } = require('../src/transcript-text');
 
 const seg = (start, end, text) => `[${start} --> ${end}]   ${text}`;
 const ts = (s) => { const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = (s % 60).toFixed(3).padStart(6, '0'); return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${sec}`; };
@@ -65,4 +65,13 @@ test('removeFillersFromRaw cleans each timed line and drops filler-only lines', 
 test('detectedLanguage reads whisper\'s auto-detect line', () => {
   assert.equal(detectedLanguage('...\nwhisper_full_with_state: auto-detected language: de (p = 0.996292)\n...'), 'de');
   assert.equal(detectedLanguage('no detection here'), null);
+});
+
+test('parseSegment reads a whisper-cli segment line', () => {
+  assert.deepEqual(parseSegment('[00:01:02.500 --> 00:01:05.000]   Hello there. '), { start: 62.5, end: 65, text: 'Hello there.' });
+});
+
+test('parseSegment ignores lines that are not segments', () => {
+  assert.equal(parseSegment(''), null);
+  assert.equal(parseSegment('whisper_init: loading model'), null);
 });

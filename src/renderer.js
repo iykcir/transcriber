@@ -10,7 +10,13 @@ const inputRow          = document.getElementById('input-row');
 const titleText         = document.getElementById('title-text');
 const inlineError       = document.getElementById('inline-error');
 const transcribeLabel   = document.getElementById('transcribe-label');
-const transcribeFill    = document.getElementById('transcribe-fill');
+const progressTrack     = document.getElementById('progress-track');
+const progressBar       = document.getElementById('progress-bar');
+const livePlaceholder   = document.getElementById('live-placeholder');
+const liveText          = document.getElementById('live-text');
+const waveformWrap      = document.getElementById('waveform-wrap');
+const waveformDone      = document.getElementById('waveform-done');
+const trimReset         = /** @type {HTMLButtonElement} */ (document.getElementById('trim-reset'));
 const cancelBtn         = /** @type {HTMLButtonElement} */ (document.getElementById('cancel-btn'));
 const exportBtn         = document.getElementById('export-btn');
 const exportMenu        = document.getElementById('export-menu');
@@ -548,13 +554,31 @@ function updateHandles() {
   waveformSelection.style.right = `${100 - endPct}%`;
   trimStartLabel.textContent    = formatTime(trimStart);
   trimEndLabel.textContent      = formatTime(trimEnd);
-  trimDurationLabel.textContent = `${formatTime(trimEnd - trimStart)} selected`;
+  const trimmed = isTrimmed();
+  waveformWrap.classList.toggle('trimmed', trimmed);
+  trimDurationLabel.classList.toggle('is-hint', !trimmed);
+  trimReset.hidden = !trimmed;
+  trimDurationLabel.textContent = trimmed
+    ? `${formatTime(trimEnd - trimStart)} selected`
+    : 'Drag the handles to transcribe just part';
   drawWaveform();
 }
+
+// Same tolerance startTranscription uses to decide whether to send a trim.
+function isTrimmed() {
+  return !!waveformPeaks && (trimStart > 0.05 || trimEnd < mediaDuration - 0.05);
+}
+
+trimReset.addEventListener('click', () => {
+  trimStart = 0;
+  trimEnd = mediaDuration;
+  updateHandles();
+});
 
 function setupHandleDrag(handle, which) {
   handle.addEventListener('mousedown', (e) => {
     e.preventDefault();
+    handle.classList.add('dragging');
     const onMove = (ev) => {
       const rect = waveformCanvas.getBoundingClientRect();
       const pct  = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
@@ -565,6 +589,7 @@ function setupHandleDrag(handle, which) {
       scrubPreview(which === 'start' ? trimStart : trimEnd);
     };
     const onUp = () => {
+      handle.classList.remove('dragging');
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       stopScrubPreview();
@@ -644,6 +669,7 @@ async function startTranscription() {
   clearError();
   btnTranslate.style.display = 'none';
   clearSummary();
+  resetLive();
   setState('transcribing');
   const generation = mediaGeneration;
   setButtonProgress('transcribe', 0);
@@ -651,7 +677,7 @@ async function startTranscription() {
   try {
     // ⌘↩ can fire while the hint field still has focus, before its change event.
     await saveHint();
-    const hasTrim = waveformPeaks && (trimStart > 0.05 || trimEnd < mediaDuration - 0.05);
+    const hasTrim = isTrimmed();
     const text = await api.transcribe(currentFilePath, hasTrim ? trimStart : null, hasTrim ? trimEnd : null, currentDisplayName);
     transcriptEl.value = text;
     updateCharCount();
@@ -701,20 +727,74 @@ async function translateTranscript() {
 }
 
 // ── Progress ──────────────────────────────────────────────────────────────────
-// While transcribing, the Transcribe button itself is the progress bar.
+// The button says what's happening; a slim bar above the live panel shows how
+// far along it is (sliding while audio is still being prepared).
 /** @param {'download'|'transcribe'} phase @param {number} pct */
 function setButtonProgress(phase, pct) {
   if (appState !== 'transcribing' || cancelling) return;
   const isStream = /^https?:\/\//i.test(currentFilePath || '');
-  transcribeFill.style.width = `${pct}%`;
+  const preparing = phase === 'transcribe' && pct < 5;
+  progressTrack.classList.toggle('indeterminate', preparing);
+  progressBar.style.width = preparing ? '' : `${pct}%`;
+  progressTrack.setAttribute('aria-valuenow', String(pct));
   transcribeLabel.textContent = UiLogic.progressText(phase, pct, isStream);
 }
 
 function resetTranscribeButton() {
   cancelling = false;
   cancelBtn.disabled = false;
-  transcribeFill.style.width = '0%';
+  progressTrack.classList.remove('indeterminate');
+  progressBar.style.width = '0%';
+  progressTrack.removeAttribute('aria-valuenow');
   transcribeLabel.innerHTML = TRANSCRIBE_LABEL_HTML;
+  resetLive();
+}
+
+// ── Live transcript ───────────────────────────────────────────────────────────
+// Segments arrive in batches as whisper finishes each ~30 s window. They're a
+// preview only: the finished transcript (with filler removal and paragraphs)
+// replaces them when the run ends.
+let liveParagraph = null;
+let liveCursor = null;
+
+function resetLive() {
+  liveText.replaceChildren();
+  liveText.hidden = true;
+  livePlaceholder.hidden = false;
+  liveParagraph = null;
+  waveformDone.classList.remove('active');
+  waveformDone.style.width = '0';
+}
+
+/** @param {{start: number, end: number, text: string}} seg */
+function addLiveSegment(seg) {
+  if (appState !== 'transcribing' || cancelling) return;
+  if (!liveParagraph) {
+    liveParagraph = document.createElement('p');
+    liveCursor = document.createElement('span');
+    liveCursor.className = 'live-cursor';
+    liveParagraph.append(liveCursor);
+    liveText.append(liveParagraph);
+    liveText.hidden = false;
+    livePlaceholder.hidden = true;
+  }
+  // Follow along only if the reader hasn't scrolled up.
+  const atBottom = liveText.scrollHeight - liveText.scrollTop - liveText.clientHeight < 40;
+  const span = document.createElement('span');
+  span.className = 'seg';
+  span.textContent = (liveParagraph.childElementCount > 1 ? ' ' : '') + seg.text;
+  liveParagraph.insertBefore(span, liveCursor);
+  if (atBottom) liveText.scrollTop = liveText.scrollHeight;
+
+  // Sweep the waveform up to where whisper has got (times are relative to
+  // the trimmed audio).
+  if (waveformPeaks && mediaDuration) {
+    const startPct = (trimStart / mediaDuration) * 100;
+    const endPct = (Math.min(trimEnd, trimStart + seg.end) / mediaDuration) * 100;
+    waveformDone.style.left = `${startPct}%`;
+    waveformDone.style.width = `${Math.max(0, endPct - startPct)}%`;
+    waveformDone.classList.add('active');
+  }
 }
 
 // ── Export ────────────────────────────────────────────────────────────────────
@@ -1093,6 +1173,7 @@ document.addEventListener('keydown', (e) => {
 api.onFileSelected((filePath) => handleFile(filePath));
 api.onOpenSettings(() => openSettings());
 api.onTranscriptionProgress((pct) => setButtonProgress('transcribe', pct));
+api.onTranscriptionSegment(addLiveSegment);
 api.onModelDownloadProgress((pct) => setButtonProgress('download', pct));
 
 // Main checks GitHub at launch; the app can't install updates itself (it

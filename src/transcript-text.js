@@ -114,4 +114,15 @@ function detectedLanguage(stderr) {
   return m ? m[1] : null;
 }
 
-module.exports = { reflowSegments, removeFillers, removeFillersFromRaw, detectedLanguage };
+/**
+ * One line of whisper-cli stdout as a segment, or null if it isn't one.
+ * @param {string} line
+ * @returns {{start: number, end: number, text: string} | null}
+ */
+function parseSegment(line) {
+  const m = SEGMENT_RE.exec(line.trim());
+  if (!m) return null;
+  return { start: toSeconds(m[1], m[2], m[3]), end: toSeconds(m[4], m[5], m[6]), text: m[7].trim() };
+}
+
+module.exports = { parseSegment, reflowSegments, removeFillers, removeFillersFromRaw, detectedLanguage };
