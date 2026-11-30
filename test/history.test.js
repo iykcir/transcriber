@@ -18,6 +18,7 @@ test('add returns an id; list is newest first and omits the text', () => {
   assert.deepEqual(list.map((e) => e.name), ['Talk 2.mp3', 'Talk 1.mp3']);
   assert.equal(list[0].text, undefined);
   assert.equal(list[0].chars, 'text 2'.length);
+  assert.equal(list[0].words, 2);
   assert.equal(list[0].createdAt, 1001);
   assert.equal(store.get(a).text, 'text 1');
   assert.equal(store.get(a).fileName, 'Talk 1');

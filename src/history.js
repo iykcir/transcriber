@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { countWords } = require('./ui-logic');
 
 /**
  * @typedef {{id: string, name: string, fileName: string, source: string,
@@ -39,7 +40,7 @@ function createHistoryStore(filePath, { limit = 25, now = Date.now } = {}) {
     /** Summaries for the list view (text omitted, length included). */
     list() {
       // eslint-disable-next-line no-unused-vars
-      return read().map(({ text, summary, ...rest }) => ({ ...rest, chars: text.length }));
+      return read().map(({ text, summary, ...rest }) => ({ ...rest, chars: text.length, words: countWords(text) }));
     },
 
     /** @param {string} id */

@@ -48,7 +48,7 @@ const settingsOverlay   = document.getElementById('settings-overlay');
 const modelSelect       = /** @type {HTMLSelectElement} */ (document.getElementById('model-select'));
 const languageSelect    = /** @type {HTMLSelectElement} */ (document.getElementById('language-select'));
 const timestampsToggle  = /** @type {HTMLInputElement} */ (document.getElementById('timestamps-toggle'));
-const translateToggle   = /** @type {HTMLInputElement} */ (document.getElementById('translate-toggle'));
+const translateChip     = document.getElementById('translate-chip');
 const settingsSave      = document.getElementById('settings-save');
 const settingsCancel    = document.getElementById('settings-cancel');
 const gearBtn           = document.getElementById('gear-btn');
@@ -246,7 +246,7 @@ function setDropzoneFile(displayName, meta) {
   currentDisplayName = displayName;
   dropzone.classList.add('has-file');
   dropzoneContent.innerHTML = `
-    <svg class="mic-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <svg class="drop-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
     </svg>
     <div class="file-info">
@@ -677,11 +677,13 @@ async function startTranscription() {
   try {
     // ⌘↩ can fire while the hint field still has focus, before its change event.
     await saveHint();
+    const englishOut = translateChip.getAttribute('aria-pressed') === 'true' || languageSelect.value === 'en';
     const hasTrim = isTrimmed();
     const text = await api.transcribe(currentFilePath, hasTrim ? trimStart : null, hasTrim ? trimEnd : null, currentDisplayName);
     transcriptEl.value = text;
     updateCharCount();
-    btnTranslate.style.display = '';
+    // Offer translating afterwards only when the text may not be English.
+    btnTranslate.style.display = englishOut ? 'none' : '';
     setState('transcribed');
     currentHistoryId = await api.addHistory({
       name: currentDisplayName || currentFileName,
@@ -901,16 +903,21 @@ async function refreshRecents() {
   recentsEl.hidden = items.length === 0;
 }
 
-function renderRecentRow({ id, name, createdAt, chars }) {
+const RECENT_ICON_FILE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+const RECENT_ICON_LINK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
+
+function renderRecentRow({ id, name, createdAt, words, source }) {
   const li = document.createElement('li');
+  const icon = /^https?:\/\//i.test(source || '') ? RECENT_ICON_LINK : RECENT_ICON_FILE;
   li.innerHTML = `
-    <button class="recent-open"><span class="recent-name"></span><span class="recent-meta"></span></button>
+    <button class="recent-open"><span class="recent-icon">${icon}</span><span class="recent-name"></span><span class="recent-meta"></span></button>
     <button class="icon-btn recent-remove" aria-label="Remove from recents" title="Remove from recents">
       <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>`;
   li.querySelector('.recent-name').textContent = name;
   li.querySelector('.recent-meta').textContent =
-    `${UiLogic.relativeTime(createdAt)} · ${chars.toLocaleString()} chars`;
+    [UiLogic.relativeTime(createdAt), UiLogic.statsLabel(words)].filter(Boolean).join(' · ');
+  li.querySelector('.recent-name').setAttribute('title', name);
   li.querySelector('.recent-open').addEventListener('click', () => openRecent(id));
   li.querySelector('.recent-remove').addEventListener('click', async () => {
     await api.removeHistory(id);
@@ -941,9 +948,11 @@ async function openRecent(id) {
   setState('transcribed');
 }
 
+// "1,204 words · 12:05": the audio length is what was transcribed (the
+// trim selection), and is unknown for a reopened recent.
 function updateCharCount() {
-  const len = transcriptEl.value.length;
-  charCount.textContent = len > 0 ? `${len.toLocaleString()} chars` : '';
+  const duration = waveformPeaks ? trimEnd - trimStart : 0;
+  charCount.textContent = UiLogic.statsLabel(UiLogic.countWords(transcriptEl.value), duration);
 }
 
 // ── Summary ───────────────────────────────────────────────────────────────────
@@ -1091,7 +1100,6 @@ apiKeyRemoveBtn.addEventListener('click', async () => {
 async function openSettings() {
   const settings = await api.getSettings();
   timestampsToggle.checked = !!settings.timestamps;
-  translateToggle.checked  = !!settings.translate;
   updateCheckToggle.checked = settings.checkUpdates;
   keepHistoryToggle.checked = settings.keepHistory;
   fillersToggle.checked     = settings.removeFillers;
@@ -1115,7 +1123,6 @@ settingsOverlay.addEventListener('click', (e) => {
 settingsSave.addEventListener('click', async () => {
   await api.setSettings({
     timestamps: timestampsToggle.checked,
-    translate:  translateToggle.checked,
     checkUpdates: updateCheckToggle.checked,
     keepHistory:  keepHistoryToggle.checked,
     removeFillers: fillersToggle.checked,
@@ -1131,6 +1138,7 @@ settingsSave.addEventListener('click', async () => {
 // Model and language are per-run pickers; each change is saved as the default.
 api.getSettings().then((settings) => {
   modelSelect.value    = settings.model    || 'base';
+  setTranslateChip(!!settings.translate);
   languageSelect.value = settings.language || 'auto';
   hintInput.value      = settings.prompt   || '';
   savedHint            = hintInput.value;
@@ -1149,6 +1157,15 @@ async function saveHint() {
   await api.setSettings({ prompt: value });
 }
 hintInput.addEventListener('change', saveHint);
+// Whisper's own translation, chosen per run next to the language.
+function setTranslateChip(on) {
+  translateChip.setAttribute('aria-pressed', String(on));
+}
+translateChip.addEventListener('click', () => {
+  const on = translateChip.getAttribute('aria-pressed') !== 'true';
+  setTranslateChip(on);
+  api.setSettings({ translate: on });
+});
 modelSelect.addEventListener('change', () => api.setSettings({ model: modelSelect.value }));
 languageSelect.addEventListener('change', () => api.setSettings({ language: languageSelect.value }));
 
