@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
-  SUMMARY_SCHEMA, buildSummaryRequest, normalizeSummary,
+  SUMMARY_SCHEMA, NOTES_SCHEMA, buildSummaryRequest, normalizeSummary,
   formatTopicTime, summaryToText, summaryToMarkdown,
 } = require('../src/summarize');
 
@@ -20,7 +20,7 @@ test('buildSummaryRequest pins model, effort, fallback and schema', () => {
 test('normalizeSummary keeps first 6 non-empty topics and nulls bad times', () => {
   const s = normalizeSummary({ overview: ' A. ', topics: [
     { title: '', startSec: 1 }, { title: 'x', startSec: -5 }, { title: 'y', startSec: 'ten' },
-    ...Array.from({ length: 6 }, (_, i) => ({ title: `t${i}`, startSec: i * 60 })) ] }, () => 42);
+    ...Array.from({ length: 6 }, (_, i) => ({ title: `t${i}`, startSec: i * 60 })) ] }, 'overview', () => 42);
   assert.equal(s.overview, 'A.');
   assert.equal(s.topics.length, 6);
   assert.deepEqual(s.topics[0], { title: 'x', startSec: null });
@@ -35,7 +35,7 @@ test('normalizeSummary throws on missing overview', () => {
 });
 
 test('normalizeSummary tolerates missing topics', () => {
-  assert.deepEqual(normalizeSummary({ overview: 'O.' }, () => 1).topics, []);
+  assert.deepEqual(normalizeSummary({ overview: 'O.' }, 'overview', () => 1).topics, []);
 });
 
 test('formatTopicTime', () => {
@@ -58,7 +58,7 @@ const fakeClient = (create) => /** @type {any} */ ({ beta: { messages: { create 
 test('empty transcript rejects without calling the API', async () => {
   let called = false;
   const client = fakeClient(async () => { called = true; });
-  await assert.rejects(summarizeTranscript('  \n ', 'k', undefined, client), /Nothing to summarize/);
+  await assert.rejects(summarizeTranscript('  \n ', 'k', 'overview', undefined, client), /Nothing to summarize/);
   assert.equal(called, false);
 });
 
@@ -69,7 +69,7 @@ test('summarizeTranscript sends the request and parses the JSON text block', asy
     return { stop_reason: 'end_turn',
       content: [{ type: 'text', text: '{"overview":"O.","topics":[{"title":"A","startSec":3}]}' }] };
   });
-  const s = await summarizeTranscript('hello', 'k', undefined, client);
+  const s = await summarizeTranscript('hello', 'k', 'overview', undefined, client);
   assert.equal(s.overview, 'O.');
   assert.deepEqual(s.topics, [{ title: 'A', startSec: 3 }]);
   assert.equal(sent.model, 'claude-opus-5-5');
@@ -77,7 +77,7 @@ test('summarizeTranscript sends the request and parses the JSON text block', asy
 
 test('refusal becomes the declined message', async () => {
   const client = fakeClient(async () => ({ stop_reason: 'refusal', content: [] }));
-  await assert.rejects(summarizeTranscript('hello', 'k', undefined, client), /declined/i);
+  await assert.rejects(summarizeTranscript('hello', 'k', 'overview', undefined, client), /declined/i);
 });
 
 test('summaryErrorMessage maps SDK errors', () => {
@@ -98,7 +98,7 @@ test('after a fallback, the summary is read from the fallback model\'s text', as
     { type: 'fallback', from: { model: 'claude-opus-5-5' }, to: { model: 'claude-opus-4-8' } },
     { type: 'text', text: '{"overview":"From fallback.","topics":[]}' },
   ] }));
-  const s = await summarizeTranscript('hello', 'k', undefined, client);
+  const s = await summarizeTranscript('hello', 'k', 'overview', undefined, client);
   assert.equal(s.overview, 'From fallback.');
 });
 
@@ -119,6 +119,79 @@ test('a timeout gets its own message, not the connection one', () => {
 test('a silence-only transcript is not sent', async () => {
   let called = false;
   const client = fakeClient(async () => { called = true; });
-  await assert.rejects(summarizeTranscript('[00:00:00.000 --> 00:00:10.000]   [BLANK_AUDIO]', 'k', undefined, client), /Nothing to summarize/);
+  await assert.rejects(summarizeTranscript('[00:00:00.000 --> 00:00:10.000]   [BLANK_AUDIO]', 'k', 'overview', undefined, client), /Nothing to summarize/);
   assert.equal(called, false);
+});
+
+test('buildSummaryRequest notes uses the notes schema and prompt', () => {
+  const r = buildSummaryRequest('Hi.', 'notes');
+  assert.deepEqual(r.output_config.format.schema, NOTES_SCHEMA);
+  assert.deepEqual(NOTES_SCHEMA.properties.topics.items.required, ['title', 'startSec', 'points']);
+  assert.match(r.system, /notes/i);
+  assert.match(r.system, /4 to 8/);
+  assert.match(r.system, /3 to 6/);
+  assert.equal(r.model, 'claude-opus-5-5');
+  assert.equal(r.output_config.effort, 'low');
+});
+
+test('buildSummaryRequest defaults to the unchanged overview request', () => {
+  assert.deepEqual(buildSummaryRequest('Hi.'), buildSummaryRequest('Hi.', 'overview'));
+  assert.deepEqual(buildSummaryRequest('Hi.').output_config.format.schema, SUMMARY_SCHEMA);
+});
+
+test('normalizeSummary notes keeps 8 topics, 8 points each, trimmed and one-line', () => {
+  const topics = Array.from({ length: 10 }, (_, i) => ({
+    title: `t${i}`, startSec: null,
+    points: [' a\n b\t c ', '', '  ', ...Array.from({ length: 10 }, (_, j) => `p${j}`)],
+  }));
+  const s = normalizeSummary({ overview: 'O.', topics }, 'notes', () => 7);
+  assert.equal(s.kind, 'notes');
+  assert.equal(s.topics.length, 8);
+  assert.equal(s.topics[0].points.length, 8);
+  assert.equal(s.topics[0].points[0], 'a b c');
+  assert.equal(s.createdAt, 7);
+});
+
+test('normalizeSummary notes keeps a topic with missing points as an empty list', () => {
+  const s = normalizeSummary({ overview: 'O.', topics: [{ title: 'T', startSec: 3 }] }, 'notes');
+  assert.deepEqual(s.topics[0], { title: 'T', startSec: 3, points: [] });
+});
+
+test('normalizeSummary overview ignores points and marks the kind', () => {
+  const s = normalizeSummary({ overview: 'O.', topics: [{ title: 'T', startSec: null, points: ['x'] }] });
+  assert.equal(s.kind, 'overview');
+  assert.deepEqual(s.topics[0], { title: 'T', startSec: null });
+});
+
+test('summaryToText and summaryToMarkdown nest notes points under topics', () => {
+  const n = { kind: 'notes', overview: 'O.', createdAt: 0,
+    topics: [{ title: 'A', startSec: 65, points: ['p1', 'p2'] }, { title: 'B', startSec: null, points: [] }] };
+  assert.equal(summaryToText(n), 'Notes\n\nO.\n\n• 1:05 A\n    – p1\n    – p2\n• B\n');
+  assert.equal(summaryToMarkdown(n), '## Notes\n\nO.\n\n- **1:05** A\n  - p1\n  - p2\n- B\n');
+});
+
+test('a summary without kind (saved before notes existed) is headed Summary', () => {
+  const old = { overview: 'O.', topics: [{ title: 'A', startSec: null }], createdAt: 0 };
+  assert.equal(summaryToText(old), 'Summary\n\nO.\n\n• A\n');
+});
+
+test('summarizeTranscript notes requests and returns the notes kind', async () => {
+  let sent;
+  const client = { beta: { messages: { create: async (req) => { sent = req; return {
+    stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ overview: 'O.', topics: [{ title: 'T', startSec: null, points: ['p'] }] }) }] }; } } } };
+  const s = await summarizeTranscript('hello', 'k', 'notes', undefined, client);
+  assert.deepEqual(sent.output_config.format.schema, NOTES_SCHEMA);
+  assert.equal(s.kind, 'notes');
+  assert.deepEqual(s.topics[0].points, ['p']);
+});
+
+test('normalizeSummary notes strips a bullet the model put at the start of a point', () => {
+  const points = ['- dash', '• bullet', '* star', '– en dash', '—em dash', '-5% growth', '2. second', '·  middot'];
+  const s = normalizeSummary({ overview: 'O.', topics: [{ title: 'T', startSec: null, points }] }, 'notes');
+  assert.deepEqual(s.topics[0].points, ['dash', 'bullet', 'star', 'en dash', '—em dash', '-5% growth', '2. second', 'middot']);
+});
+
+test('normalizeSummary notes drops a point that was only a bullet', () => {
+  const s = normalizeSummary({ overview: 'O.', topics: [{ title: 'T', startSec: null, points: ['- ', '•', 'kept'] }] }, 'notes');
+  assert.deepEqual(s.topics[0].points, ['kept']);
 });

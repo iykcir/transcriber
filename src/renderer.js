@@ -68,6 +68,10 @@ const summaryTopics     = document.getElementById('summary-topics');
 const summaryStatusEl   = document.getElementById('summary-status');
 const summaryStatusText = document.getElementById('summary-status-text');
 const summaryAction     = /** @type {HTMLButtonElement} */ (document.getElementById('summary-action'));
+const summaryKindSwitch = document.getElementById('summary-kind');
+const summaryEmpty      = document.getElementById('summary-empty');
+const summaryEmptyText  = document.getElementById('summary-empty-text');
+const summaryMake       = /** @type {HTMLButtonElement} */ (document.getElementById('summary-make'));
 const btnSummarize      = /** @type {HTMLButtonElement} */ (document.getElementById('btn-summarize'));
 const apiKeyInput       = /** @type {HTMLInputElement} */ (document.getElementById('api-key-input'));
 const apiKeySaved       = document.getElementById('api-key-saved');
@@ -75,6 +79,7 @@ const apiKeySaveBtn     = /** @type {HTMLButtonElement} */ (document.getElementB
 const apiKeyRemoveBtn   = /** @type {HTMLButtonElement} */ (document.getElementById('api-key-remove'));
 const apiKeyError       = document.getElementById('api-key-error');
 const autoSummarizeToggle = /** @type {HTMLInputElement} */ (document.getElementById('auto-summarize-toggle'));
+const autoSummarizeKindSelect = /** @type {HTMLSelectElement} */ (document.getElementById('auto-summarize-kind'));
 
 // ── Toast ─────────────────────────────────────────────────────────────────────
 let toastTimer;
@@ -692,7 +697,7 @@ async function startTranscription() {
       text,
     });
     if (UiLogic.shouldAutoSummarize({ autoSummarize, hasKey: hasApiKey, text, sameMedia: generation === mediaGeneration })) {
-      runSummary();
+      runSummary(autoSummarizeKind);
     }
   } catch (e) {
     setState('loaded');
@@ -843,27 +848,27 @@ btnCopy.addEventListener('click', () => {
 });
 
 btnTxt.addEventListener('click', async () => {
-  const saved = await api.saveTXT({ transcript: transcriptEl.value, filename: currentFileName, summary: currentSummary });
+  const saved = await api.saveTXT({ transcript: transcriptEl.value, filename: currentFileName, summary: UiLogic.exportSummary(currentSummaries, shownKind) });
   if (saved) showToast('Saved as TXT');
 });
 
 btnMd.addEventListener('click', async () => {
-  const saved = await api.saveMD({ transcript: transcriptEl.value, filename: currentFileName, summary: currentSummary });
+  const saved = await api.saveMD({ transcript: transcriptEl.value, filename: currentFileName, summary: UiLogic.exportSummary(currentSummaries, shownKind) });
   if (saved) showToast('Saved as Markdown');
 });
 
 btnDocx.addEventListener('click', async () => {
-  const saved = await api.saveDOCX({ transcript: transcriptEl.value, filename: currentFileName, summary: currentSummary });
+  const saved = await api.saveDOCX({ transcript: transcriptEl.value, filename: currentFileName, summary: UiLogic.exportSummary(currentSummaries, shownKind) });
   if (saved) showToast('Saved as DOCX');
 });
 
 btnSrt.addEventListener('click', async () => {
-  const saved = await api.saveSRT({ transcript: transcriptEl.value, filename: currentFileName, summary: currentSummary });
+  const saved = await api.saveSRT({ transcript: transcriptEl.value, filename: currentFileName, summary: UiLogic.exportSummary(currentSummaries, shownKind) });
   if (saved) showToast('Saved as SRT');
 });
 
 btnPdf.addEventListener('click', async () => {
-  const saved = await api.savePDF({ transcript: transcriptEl.value, filename: currentFileName, summary: currentSummary });
+  const saved = await api.savePDF({ transcript: transcriptEl.value, filename: currentFileName, summary: UiLogic.exportSummary(currentSummaries, shownKind) });
   if (saved) showToast('Saved as PDF');
 });
 
@@ -943,7 +948,8 @@ async function openRecent(id) {
   btnTranslate.style.display = '';
   currentHistoryId = id;
   clearSummary();
-  currentSummary = entry.summary ?? null;
+  currentSummaries = entry.summaries ?? {};
+  shownKind = UiLogic.pickSummaryKind({ summaries: currentSummaries, running: null, lastChosen: readLastChosen() });
   renderSummary();
   setState('transcribed');
 }
@@ -956,15 +962,23 @@ function updateCharCount() {
 }
 
 // ── Summary ───────────────────────────────────────────────────────────────────
-// The summary for the transcript on screen. It lives here (so it works with
-// history off) and is also written to the history entry when there is one.
-/** @type {{overview: string, topics: {title: string, startSec: number | null}[], createdAt: number} | null} */
-let currentSummary = null;
-/** @type {'idle'|'running'|'error'} */
-let summaryStatus = 'idle';
-let summaryErrorText = '';
+// The summaries for the transcript on screen, one per kind (Overview, Notes).
+// They live here (so they work with history off) and are also written to the
+// history entry when there is one. Only one kind is made at a time.
+/** @typedef {'overview'|'notes'} SummaryKind */
+/** @typedef {{kind?: SummaryKind, overview: string, topics: {title: string, startSec: number | null, points?: string[]}[], createdAt: number}} Summary */
+/** @type {{overview?: Summary, notes?: Summary}} */
+let currentSummaries = {};
+/** The kind on screen. @type {SummaryKind} */
+let shownKind = 'overview';
+/** @type {SummaryKind | null} */
+let runningKind = null;
+/** Each kind's last error message, until that kind is made again. @type {{overview?: string, notes?: string}} */
+let summaryErrors = {};
 let hasApiKey = false;
 let autoSummarize = false;
+/** @type {SummaryKind} */
+let autoSummarizeKind = 'overview';
 // Bumped per run and on clear, so a late or superseded result is dropped.
 let summaryRun = 0;
 
@@ -980,89 +994,161 @@ function setCollapsed(collapsed) {
 setCollapsed(readCollapsed());
 summaryToggle.addEventListener('click', () => setCollapsed(!summaryCard.classList.contains('collapsed')));
 
+// The kind last picked on the switch. Only a click on the switch changes it.
+const SUMMARY_KIND_KEY = 'summaryKind';
+/** @returns {SummaryKind} */
+function readLastChosen() {
+  try { return localStorage.getItem(SUMMARY_KIND_KEY) === 'notes' ? 'notes' : 'overview'; } catch { return 'overview'; }
+}
+/** @param {SummaryKind} kind */
+function writeLastChosen(kind) {
+  try { localStorage.setItem(SUMMARY_KIND_KEY, kind); } catch { /* per-viewer nicety only */ }
+}
+
+const KIND_WORD = { overview: 'overview', notes: 'notes' };
+
+/** @param {{title: string, startSec: number | null, points?: string[]}} t */
+function topicItem(t) {
+  const li = document.createElement('li');
+  const time = UiLogic.formatTopicTime(t.startSec);
+  if (time) {
+    const span = document.createElement('span');
+    span.className = 'topic-time';
+    span.textContent = time;
+    li.append(span);
+  }
+  li.append(t.title);
+  if (t.points?.length) {
+    const ul = document.createElement('ul');
+    ul.className = 'topic-points';
+    ul.append(...t.points.map((p) => {
+      const pli = document.createElement('li');
+      pli.textContent = p;
+      return pli;
+    }));
+    li.append(ul);
+  }
+  return li;
+}
+
 function renderSummary() {
-  const view = UiLogic.summaryView({ hasKey: hasApiKey, summary: currentSummary, status: summaryStatus });
+  const view = UiLogic.summaryView({ hasKey: hasApiKey, summaries: currentSummaries, shown: shownKind, running: runningKind, errors: summaryErrors });
   summaryCard.hidden = view.card === 'hidden';
   summaryCard.dataset.view = view.card;
   btnSummarize.style.display = view.showSummarizeButton ? '' : 'none';
   btnSummarize.disabled = !view.summarizeEnabled;
   btnSummarize.title = view.summarizeEnabled ? '' : 'Add your Anthropic API key in Settings to summarize';
-  summaryRegen.hidden = !(view.card === 'summary' && view.canRegenerate);
 
-  const showSummary = view.card === 'summary';
-  summaryOverview.hidden = !showSummary;
-  summaryTopics.hidden = !showSummary;
-  summaryOverview.textContent = showSummary ? currentSummary.overview : '';
-  summaryTopics.replaceChildren(...(showSummary ? currentSummary.topics.map((t) => {
-    const li = document.createElement('li');
-    const time = UiLogic.formatTopicTime(t.startSec);
-    if (time) {
-      const span = document.createElement('span');
-      span.className = 'topic-time';
-      span.textContent = time;
-      li.append(span);
-    }
-    li.append(t.title);
-    return li;
-  }) : []));
+  for (const b of summaryKindSwitch.querySelectorAll('button')) {
+    const checked = b.dataset.kind === shownKind;
+    b.setAttribute('aria-checked', String(checked));
+    b.tabIndex = checked ? 0 : -1; // one Tab stop; arrows move within the switch
+  }
+  const waitTitle = view.blockedBy ? `Wait for the ${KIND_WORD[view.blockedBy]} to finish` : '';
+
+  summaryRegen.hidden = !view.canRegenerate;
+  summaryRegen.disabled = !!view.blockedBy;
+  summaryRegen.title = waitTitle || 'Summarize again';
+
+  const summary = view.card === 'summary' ? currentSummaries[shownKind] : null;
+  summaryOverview.hidden = !summary;
+  summaryTopics.hidden = !summary;
+  summaryOverview.textContent = summary ? summary.overview : '';
+  summaryTopics.replaceChildren(...(summary ? summary.topics.map(topicItem) : []));
+
+  summaryEmpty.hidden = view.card !== 'empty';
+  summaryEmptyText.textContent = `No ${KIND_WORD[shownKind]} yet`;
+  summaryMake.hidden = !view.canMake;
+  summaryMake.textContent = `Make ${KIND_WORD[shownKind]}`;
+  summaryMake.disabled = !!view.blockedBy;
+  summaryMake.title = waitTitle;
 
   const running = view.card === 'running';
   summaryCard.dataset.error = view.showError ? '1' : '';
   summaryStatusEl.hidden = !running && !view.showError;
-  summaryStatusText.textContent = running ? 'Summarizing…' : summaryErrorText;
+  summaryStatusText.textContent = running ? (shownKind === 'notes' ? 'Making notes…' : 'Summarizing…') : view.errorText;
   summaryAction.textContent = running ? 'Cancel' : 'Retry';
+  summaryAction.disabled = !running && !!view.blockedBy;
+  summaryAction.title = running ? '' : waitTitle;
 }
 
-async function runSummary() {
-  if (!hasApiKey) return;
+/** @param {SummaryKind} kind */
+async function runSummary(kind) {
+  if (!hasApiKey || runningKind) return;
   const run = ++summaryRun;
   const generation = mediaGeneration;
   const historyId = currentHistoryId;
-  summaryStatus = 'running';
-  summaryErrorText = '';
+  runningKind = kind;
+  shownKind = kind; // show the run, without changing the remembered choice
+  summaryErrors = { ...summaryErrors }; // only this kind's error is retried
+  delete summaryErrors[kind];
   renderSummary();
   try {
-    const summary = await api.summarize(transcriptEl.value);
+    const summary = await api.summarize(transcriptEl.value, kind);
     if (run !== summaryRun || generation !== mediaGeneration) return;
-    currentSummary = summary;
-    summaryStatus = 'idle';
-    if (historyId && historyId === currentHistoryId) api.updateHistorySummary(historyId, summary);
+    currentSummaries = { ...currentSummaries, [kind]: summary };
+    runningKind = null;
+    if (historyId && historyId === currentHistoryId) api.updateHistorySummary(historyId, kind, summary);
   } catch (e) {
     if (run !== summaryRun || generation !== mediaGeneration) return;
-    if (UiLogic.isCancelledError(e)) {
-      summaryStatus = 'idle';
-    } else {
-      summaryStatus = 'error';
-      summaryErrorText = UiLogic.errorMessage(e) || 'Summarizing failed.';
+    runningKind = null;
+    if (!UiLogic.isCancelledError(e)) {
+      summaryErrors = { ...summaryErrors, [kind]: UiLogic.errorMessage(e) || 'Summarizing failed.' };
     }
   }
   renderSummary();
 }
 
-// Forget the summary on screen (new media, closed file) and stop any request.
-function clearSummary() {
-  if (summaryStatus === 'running') api.cancelSummary();
+function cancelSummary() {
   summaryRun++;
-  currentSummary = null;
-  summaryStatus = 'idle';
-  summaryErrorText = '';
+  api.cancelSummary();
+  runningKind = null;
   renderSummary();
 }
 
-btnSummarize.addEventListener('click', runSummary);
-summaryRegen.addEventListener('click', runSummary);
+// Forget the summaries on screen (new media, closed file) and stop any request.
+function clearSummary() {
+  if (runningKind) api.cancelSummary();
+  summaryRun++;
+  currentSummaries = {};
+  runningKind = null;
+  summaryErrors = {};
+  shownKind = readLastChosen();
+  renderSummary();
+}
+
+/** Pick a kind on the switch (click or arrow keys). Never starts a request. @param {SummaryKind} kind */
+function chooseKind(kind) {
+  shownKind = kind;
+  writeLastChosen(kind);
+  renderSummary();
+}
+summaryKindSwitch.addEventListener('click', (e) => {
+  const button = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest('button[data-kind]'));
+  if (!button) return;
+  chooseKind(button.dataset.kind === 'notes' ? 'notes' : 'overview');
+});
+// Radio-group keys: with two kinds, every arrow flips; Home/End pick the ends.
+summaryKindSwitch.addEventListener('keydown', (e) => {
+  /** @type {SummaryKind | null} */
+  let kind = null;
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) kind = UiLogic.otherKind(shownKind);
+  else if (e.key === 'Home') kind = 'overview';
+  else if (e.key === 'End') kind = 'notes';
+  if (!kind) return;
+  e.preventDefault();
+  chooseKind(kind);
+  /** @type {HTMLElement | null} */ (summaryKindSwitch.querySelector(`[data-kind="${kind}"]`))?.focus();
+});
+btnSummarize.addEventListener('click', () => runSummary(readLastChosen()));
+summaryRegen.addEventListener('click', () => runSummary(shownKind));
+summaryMake.addEventListener('click', () => runSummary(shownKind));
 summaryAction.addEventListener('click', () => {
-  if (summaryStatus === 'running') {
-    summaryRun++;
-    api.cancelSummary();
-    summaryStatus = 'idle';
-    renderSummary();
-  } else {
-    runSummary();
-  }
+  if (runningKind === shownKind) cancelSummary();
+  else runSummary(shownKind);
 });
 
-/** @param {{hasApiKey: boolean, autoSummarize: boolean}} settings */
+/** @param {{hasApiKey: boolean, autoSummarize: boolean, autoSummarizeKind: SummaryKind}} settings */
 function applyKeySettings(settings) {
   hasApiKey = settings.hasApiKey;
   apiKeyInput.hidden = hasApiKey;
@@ -1071,7 +1157,14 @@ function applyKeySettings(settings) {
   apiKeyRemoveBtn.hidden = !hasApiKey;
   autoSummarizeToggle.disabled = !hasApiKey;
   autoSummarizeToggle.checked = hasApiKey && settings.autoSummarize;
+  autoSummarizeKindSelect.value = settings.autoSummarizeKind;
+  updateAutoSummarizeKind();
 }
+
+function updateAutoSummarizeKind() {
+  autoSummarizeKindSelect.disabled = !(hasApiKey && autoSummarizeToggle.checked);
+}
+autoSummarizeToggle.addEventListener('change', updateAutoSummarizeKind);
 
 apiKeySaveBtn.addEventListener('click', async () => {
   const result = await api.setApiKey(apiKeyInput.value);
@@ -1089,8 +1182,8 @@ apiKeySaveBtn.addEventListener('click', async () => {
 apiKeyRemoveBtn.addEventListener('click', async () => {
   await api.removeApiKey();
   // Main aborted any request in flight; drop its result here too.
-  if (summaryStatus === 'running') summaryRun++;
-  summaryStatus = 'idle';
+  if (runningKind) summaryRun++;
+  runningKind = null;
   applyKeySettings(await api.getSettings());
   renderSummary();
   showToast('API key removed');
@@ -1126,9 +1219,15 @@ settingsSave.addEventListener('click', async () => {
     checkUpdates: updateCheckToggle.checked,
     keepHistory:  keepHistoryToggle.checked,
     removeFillers: fillersToggle.checked,
-    ...(hasApiKey ? { autoSummarize: autoSummarizeToggle.checked } : {}),
+    ...(hasApiKey ? {
+      autoSummarize: autoSummarizeToggle.checked,
+      autoSummarizeKind: autoSummarizeKindSelect.value === 'notes' ? 'notes' : 'overview',
+    } : {}),
   });
-  if (hasApiKey) autoSummarize = autoSummarizeToggle.checked;
+  if (hasApiKey) {
+    autoSummarize = autoSummarizeToggle.checked;
+    autoSummarizeKind = autoSummarizeKindSelect.value === 'notes' ? 'notes' : 'overview';
+  }
   if (!keepHistoryToggle.checked) leaveHistoryEntry();
   if (appState === 'empty') refreshRecents();
   closeSettings();
@@ -1144,6 +1243,8 @@ api.getSettings().then((settings) => {
   savedHint            = hintInput.value;
   hasApiKey            = settings.hasApiKey;
   autoSummarize        = settings.autoSummarize;
+  autoSummarizeKind    = settings.autoSummarizeKind;
+  shownKind            = readLastChosen();
   renderSummary();
 });
 

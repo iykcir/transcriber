@@ -190,6 +190,7 @@ ipcMain.handle('get-settings', () => {
     keepHistory: config.keepHistory !== false,
     removeFillers: config.removeFillers !== false,
     autoSummarize: config.autoSummarize === true,
+    autoSummarizeKind: summaryKind(config.autoSummarizeKind),
     hasApiKey: apiKey.has(),
   };
 });
@@ -218,11 +219,16 @@ ipcMain.handle('remove-api-key', () => {
   apiKey.remove();
 });
 
+/** Anything but 'notes' from the renderer or config is an overview. @param {unknown} kind */
+function summaryKind(kind) {
+  return kind === 'notes' ? 'notes' : 'overview';
+}
+
 // One summary request at a time; starting another (or cancelling) aborts the
 // one in flight. Errors reach the renderer already written for people.
 /** @type {AbortController | null} */
 let summaryController = null;
-ipcMain.handle('summarize', async (_, text) => {
+ipcMain.handle('summarize', async (_, text, kind) => {
   const { summarizeTranscript, summaryErrorMessage } = require('./summarize');
   const key = apiKey.get();
   if (!key) throw new Error('Add your Anthropic API key in Settings.');
@@ -230,7 +236,7 @@ ipcMain.handle('summarize', async (_, text) => {
   const controller = new AbortController();
   summaryController = controller;
   try {
-    return await summarizeTranscript(text, key, controller.signal);
+    return await summarizeTranscript(text, key, summaryKind(kind), controller.signal);
   } catch (err) {
     throw new Error(summaryErrorMessage(err), { cause: err });
   } finally {
@@ -315,7 +321,7 @@ ipcMain.handle('history-list', () => history.list());
 ipcMain.handle('history-get', (_, id) => history.get(id));
 ipcMain.handle('history-add', (_, entry) => (readConfig().keepHistory === false ? null : history.add(entry)));
 ipcMain.handle('history-update', (_, id, text) => history.update(id, { text }));
-ipcMain.handle('history-update-summary', (_, id, summary) => history.updateSummary(id, summary));
+ipcMain.handle('history-update-summary', (_, id, kind, summary) => history.updateSummary(id, summaryKind(kind), summary));
 ipcMain.handle('history-remove', (_, id) => history.remove(id));
 
 // Opens only the release page main itself found; the renderer can't pass a URL.

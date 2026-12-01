@@ -9,8 +9,17 @@ const { countWords } = require('./ui-logic');
 /**
  * @typedef {{id: string, name: string, fileName: string, source: string,
  *            createdAt: number, text: string,
+ *            summaries?: Summaries,
  *            summary?: import('./summarize').Summary | null}} HistoryEntry
+ * `summary` is the single summary saved before notes existed: read as the
+ * overview, and moved into `summaries` on the entry's next summary write.
+ * @typedef {{overview?: import('./summarize').Summary, notes?: import('./summarize').Summary}} Summaries
  */
+
+/** @param {HistoryEntry} entry @returns {Summaries} */
+function summariesOf(entry) {
+  return entry.summaries ?? (entry.summary ? { overview: entry.summary } : {});
+}
 
 /**
  * @param {string} filePath
@@ -40,13 +49,16 @@ function createHistoryStore(filePath, { limit = 25, now = Date.now } = {}) {
     /** Summaries for the list view (text omitted, length included). */
     list() {
       // eslint-disable-next-line no-unused-vars
-      return read().map(({ text, summary, ...rest }) => ({ ...rest, chars: text.length, words: countWords(text) }));
+      return read().map(({ text, summary, summaries, ...rest }) => ({ ...rest, chars: text.length, words: countWords(text) }));
     },
 
     /** @param {string} id */
     get(id) {
       const entry = read().find((e) => e.id === id);
-      return entry ? { ...entry, summary: entry.summary ?? null } : null;
+      if (!entry) return null;
+      // eslint-disable-next-line no-unused-vars
+      const { summary, ...rest } = entry;
+      return { ...rest, summaries: summariesOf(entry) };
     },
 
     /** @param {{name: string, fileName: string, source: string, text: string}} entry */
@@ -68,14 +80,20 @@ function createHistoryStore(filePath, { limit = 25, now = Date.now } = {}) {
     },
 
     /**
+     * Sets (or, with null, removes) one kind; the other kind is kept.
      * @param {string} id
+     * @param {'overview' | 'notes'} kind
      * @param {import('./summarize').Summary | null} summary
      */
-    updateSummary(id, summary) {
+    updateSummary(id, kind, summary) {
       const entries = read();
       const entry = entries.find((e) => e.id === id);
       if (!entry) return false;
-      entry.summary = summary ?? null;
+      const summaries = { ...summariesOf(entry) };
+      if (summary) summaries[kind] = summary;
+      else delete summaries[kind];
+      entry.summaries = summaries;
+      delete entry.summary;
       write(entries);
       return true;
     },
