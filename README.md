@@ -36,7 +36,7 @@ Downloaded automatically on first use and cached in `~/Library/Application Suppo
 | Turbo (large-v3-turbo, quantized) | 574 MB | Most accurate — near large-v3 quality, faster than Medium |
 
 ### Transcription options
-**Model**, **Language** and optional **Spelling hints** are chosen right next to the Transcribe button; whatever you pick is remembered for next time. **Timestamps**, **Translate to English**, filler-word removal, recent transcripts, your Anthropic API key and auto-summarize (for summaries), and the launch-time update check live in Settings (⌘,).
+**Model**, **Language** and optional **Spelling hints** are chosen right next to the Transcribe button; whatever you pick is remembered for next time. **Timestamps**, **Translate to English**, filler-word removal, recent transcripts, your Anthropic API key and auto-summarize (overview or notes), and the launch-time update check live in Settings (⌘,).
 
 - **Spelling hints** — names, jargon or acronyms whisper should spell exactly, separated by commas (e.g. *Okonkwo, Kubernetes, MBS*); a short explanation appears under the field while you type
 
@@ -51,11 +51,13 @@ Downloaded automatically on first use and cached in `~/Library/Application Suppo
 ### Summaries
 A quick read on what a recording covers, so you can decide whether it's worth listening to. A **Summary** card above the transcript gives a 2–3 sentence overview and the 4–6 main topics in order. When the transcript has timestamps, each topic shows where it starts.
 
-- **Summarize** in the transcript footer creates one. It's grayed out until you add an API key. **⟳** on the card makes a new one, for example after editing or translating the transcript. **▾** folds the card away, and the app remembers that choice.
-- **Summarize automatically after transcribing** (Settings) creates a summary as soon as each transcription finishes.
-- Summaries are saved with recent transcripts and included at the top of TXT, Markdown, DOCX and PDF exports.
+Switch the card between **Overview** and **Notes**. Notes keep the overview and topics but add 3–6 points under each topic: the names, numbers, decisions and quotes from that part, like notes someone took while listening. Each transcript keeps both, so once you've made them, switching back and forth is instant. Switching to one you haven't made yet shows a **Make notes** (or **Make overview**) button; nothing is sent until you click it.
 
-Summaries are optional and use Claude, so they need your own [Anthropic API key](https://console.anthropic.com), added in Settings. The key is encrypted with your macOS Keychain. Only the transcript text is sent to Anthropic, and only when you click Summarize or turn on auto-summarize. Transcription itself stays on your Mac. A one-hour episode costs about $0.07 to summarize. Saved summaries stay readable after you remove your key.
+- **Summarize** in the transcript footer creates one, of whichever kind you last picked on the switch. It's grayed out until you add an API key. **⟳** on the card makes a new one of the kind on screen, for example after editing or translating the transcript. **▾** folds the card away, and the app remembers that choice.
+- **Summarize automatically after transcribing** (Settings) creates a summary as soon as each transcription finishes; choose whether it makes an Overview or Notes.
+- Summaries are saved with recent transcripts and included at the top of TXT, Markdown, DOCX and PDF exports: whichever kind is on screen, with notes' points nested under their topics.
+
+Summaries are optional and use Claude, so they need your own [Anthropic API key](https://console.anthropic.com), added in Settings. The key is encrypted with your macOS Keychain. Only the transcript text is sent to Anthropic, and only when you click Summarize or turn on auto-summarize. Transcription itself stays on your Mac. A one-hour episode costs about $0.07 to summarize; notes are longer, so they cost a little more and take a little longer. Saved summaries stay readable after you remove your key.
 
 ### Recent transcripts
 Every finished transcript is saved on your Mac and listed under the drop zone when no file is open — click one to reopen it. Edits and translations are saved automatically. Hover a row and click **×** to remove it, or turn off **Keep recent transcripts** in Settings to stop saving and clear the list. The 25 most recent are kept.
