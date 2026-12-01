@@ -921,6 +921,47 @@
       color: var(--text-secondary);
       margin-right: 6px;
     }
+    #summary-topics .topic-points {
+      margin: 2px 0 4px;
+      padding-left: 16px;
+      list-style: '– ';
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    #summary-topics .topic-points li { margin: 1px 0; }
+    #summary-kind {
+      display: inline-flex;
+      margin-left: 8px;
+      padding: 2px;
+      border-radius: 7px;
+      background: var(--border);
+    }
+    #summary-kind button {
+      background: none;
+      border: none;
+      border-radius: 5px;
+      padding: 1px 8px;
+      font: inherit;
+      font-size: 11px;
+      color: var(--text-secondary);
+      cursor: pointer;
+    }
+    #summary-kind button[aria-checked="true"] {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 2px rgba(0,0,0,0.12);
+    }
+    #summary-empty { margin: 0; color: var(--text-secondary); }
+    #summary-make {
+      background: none;
+      border: none;
+      padding: 0;
+      margin-left: 6px;
+      color: var(--accent);
+      cursor: pointer;
+      font: inherit;
+    }
+    #summary-make:disabled, #summary-regen:disabled { opacity: 0.4; cursor: default; }
     #summary-status { margin: 0; color: var(--text-secondary); }
     #summary-card[data-error="1"] #summary-status-text { color: var(--danger); }
     #summary-card[data-view="summary"] #summary-status { margin-top: 6px; }
@@ -1222,12 +1263,17 @@
       <section id="summary-card" hidden aria-label="Summary">
         <div class="summary-head">
           <button id="summary-toggle" aria-expanded="true">Summary <span class="chev">▾</span></button>
+          <div id="summary-kind" role="radiogroup" aria-label="Summary kind">
+            <button role="radio" data-kind="overview" aria-checked="true">Overview</button>
+            <button role="radio" data-kind="notes" aria-checked="false">Notes</button>
+          </div>
           <div class="spacer"></div>
           <button class="btn-ghost" id="summary-regen" title="Summarize again" aria-label="Summarize again">⟳</button>
         </div>
         <div id="summary-body">
           <p id="summary-overview"></p>
           <ul id="summary-topics"></ul>
+          <p id="summary-empty" hidden><span id="summary-empty-text"></span><button id="summary-make"></button></p>
           <p id="summary-status"><span id="summary-status-text"></span><button id="summary-action"></button></p>
         </div>
       </section>
@@ -1279,6 +1325,13 @@
         <input type="checkbox" id="auto-summarize-toggle" />
         <span class="toggle-slider"></span>
       </label>
+    </div>
+    <div class="form-group toggle-group">
+      <label for="auto-summarize-kind">Make</label>
+      <select class="picker" id="auto-summarize-kind">
+        <option value="overview">Overview</option>
+        <option value="notes">Notes</option>
+      </select>
     </div>
     <h3 class="settings-section">App</h3>
     <div class="form-group toggle-group">
