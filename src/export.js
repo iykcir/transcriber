@@ -1,6 +1,6 @@
 const PDFDocument = require('pdfkit');
 const fs = require('fs');
-const { summaryToText, summaryToMarkdown, formatTopicTime } = require('./summarize');
+const { summaryToText, summaryToMarkdown, summaryHeading, formatTopicTime } = require('./summarize');
 
 /** @typedef {import('./summarize').Summary} Summary */
 
@@ -49,13 +49,14 @@ async function exportPDF(transcript, title, outputPath, summary = null) {
     doc.moveDown(0.8);
 
     if (summary) {
-      doc.font('Times-Bold').fontSize(14).fillColor('#1a1a1a').text('Summary');
+      doc.font('Times-Bold').fontSize(14).fillColor('#1a1a1a').text(summaryHeading(summary));
       doc.moveDown(0.3);
       doc.font('Times-Roman').fontSize(12).text(summary.overview, { lineGap: 4 });
       doc.moveDown(0.4);
       for (const t of summary.topics) {
         const time = formatTopicTime(t.startSec);
         doc.text(`•  ${time ? `${time}  ` : ''}${t.title}`, { lineGap: 2 });
+        for (const point of t.points ?? []) doc.text(`–  ${point}`, { indent: 18, lineGap: 2 });
       }
       doc.moveDown(0.8);
       doc
@@ -124,16 +125,23 @@ async function exportDOCX(transcript, title, outputPath, summary = null) {
   const summaryParagraphs = summary ? [
     new Paragraph({
       heading: HeadingLevel.HEADING_2,
-      children: [run('Summary', { bold: true, size: 28 })],
+      children: [run(summaryHeading(summary), { bold: true, size: 28 })],
       spacing: { after: 120 },
     }),
     new Paragraph({ children: [run(summary.overview)], spacing: { after: 120 } }),
-    ...summary.topics.map((t) => {
+    ...summary.topics.flatMap((t) => {
       const time = formatTopicTime(t.startSec);
-      return new Paragraph({
-        children: [run('•  '), ...(time ? [run(`${time}  `, { bold: true })] : []), run(t.title)],
-        spacing: { after: 60 },
-      });
+      return [
+        new Paragraph({
+          children: [run('•  '), ...(time ? [run(`${time}  `, { bold: true })] : []), run(t.title)],
+          spacing: { after: 60 },
+        }),
+        ...(t.points ?? []).map((point) => new Paragraph({
+          children: [run(`–  ${point}`)],
+          indent: { left: 720 },
+          spacing: { after: 40 },
+        })),
+      ];
     }),
     new Paragraph({ children: [], spacing: { after: 240 } }),
   ] : [];
