@@ -19,12 +19,12 @@
     "docx": "^9.7.1",
     "ffmpeg-static": "^5.3.0",
     "nodejs-whisper": "^0.3.0",
-    "pdfkit": "^0.15.0"
+    "pdfkit": "^0.21.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "canvas": "^3.2.3",
-    "electron": "^42.3.0",
+    "electron": "^45.5.0",
     "electron-builder": "^26.8.1",
     "eslint": "^10.7.0",
     "globals": "^17.7.0",

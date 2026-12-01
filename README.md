@@ -77,10 +77,10 @@ From the **Export** menu in the title bar (⌘S): TXT · Markdown · DOCX (Word)
 
 Summaries need an Anthropic API key and an internet connection; everything else works offline.
 
-To use the packaged app (DMG), just macOS 11+ on Apple Silicon — ffmpeg ships bundled, and yt-dlp is downloaded automatically on first YouTube use and kept up to date, so neither needs a separate install. (whisper-cli is compiled on the build machine, so Intel Macs would need their own from-source build.)
+To use the packaged app (DMG), just macOS 13 (Ventura) or later on Apple Silicon — ffmpeg ships bundled, and yt-dlp is downloaded automatically on first YouTube use and kept up to date, so neither needs a separate install. (whisper-cli is compiled on the build machine, so Intel Macs would need their own from-source build.)
 
 To build from source:
-- macOS 11+
+- macOS 13+
 - Node.js 18+
 - [cmake](https://cmake.org/) — `brew install cmake` (needed to compile whisper-cli)
 
