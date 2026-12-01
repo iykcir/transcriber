@@ -184,3 +184,14 @@ test('summarizeTranscript notes requests and returns the notes kind', async () =
   assert.equal(s.kind, 'notes');
   assert.deepEqual(s.topics[0].points, ['p']);
 });
+
+test('normalizeSummary notes strips a bullet the model put at the start of a point', () => {
+  const points = ['- dash', '• bullet', '* star', '– en dash', '—em dash', '-5% growth', '2. second', '·  middot'];
+  const s = normalizeSummary({ overview: 'O.', topics: [{ title: 'T', startSec: null, points }] }, 'notes');
+  assert.deepEqual(s.topics[0].points, ['dash', 'bullet', 'star', 'en dash', '—em dash', '-5% growth', '2. second', 'middot']);
+});
+
+test('normalizeSummary notes drops a point that was only a bullet', () => {
+  const s = normalizeSummary({ overview: 'O.', topics: [{ title: 'T', startSec: null, points: ['- ', '•', 'kept'] }] }, 'notes');
+  assert.deepEqual(s.topics[0].points, ['kept']);
+});

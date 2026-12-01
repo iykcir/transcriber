@@ -120,11 +120,15 @@ function normalizeSummary(raw, kind = 'overview', now = Date.now) {
   return { kind: notes ? 'notes' : 'overview', overview, topics, createdAt: now() };
 }
 
+// A bullet the model typed itself ("- point", "• point"); the card and
+// exports add their own. Needs a following space so "-5%" survives.
+const LEADING_BULLET = /^[-–•*·](?:\s+|$)/;
+
 /** Each point on one line: model output can carry line breaks or tabs. @param {unknown} points */
 function normalizePoints(points) {
   return (Array.isArray(points) ? points : [])
     .filter((p) => typeof p === 'string')
-    .map((p) => p.replace(/\s+/g, ' ').trim())
+    .map((p) => p.replace(/\s+/g, ' ').trim().replace(LEADING_BULLET, ''))
     .filter(Boolean)
     .slice(0, MAX_POINTS);
 }
