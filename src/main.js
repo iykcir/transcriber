@@ -32,6 +32,17 @@ function writeConfig(data) {
   fs.writeFileSync(CONFIG_PATH, JSON.stringify({ ...current, ...data }, null, 2));
 }
 
+// Since Electron 43, open/save dialogs without a folder in defaultPath start
+// in Downloads and macOS no longer restores the last folder, so remember it.
+function lastDialogDir() {
+  const dir = readConfig().lastDialogDir;
+  return dir && fs.existsSync(dir) ? dir : app.getPath('documents');
+}
+
+function rememberDialogDir(filePath) {
+  writeConfig({ lastDialogDir: path.dirname(filePath) });
+}
+
 const { createKeyStore } = require('./api-key');
 const apiKey = createKeyStore({ readConfig, writeConfig, safeStorage });
 
@@ -100,12 +111,14 @@ function buildMenu() {
           click: async () => {
             const result = await dialog.showOpenDialog(mainWindow, {
               title: 'Open Audio File',
+              defaultPath: lastDialogDir(),
               filters: [
                 { name: 'Audio & Video Files', extensions: ['mp3', 'mp4', 'm4a', 'wav', 'ogg', 'webm', 'flac', 'mov', 'mkv', 'avi', 'm4v', 'wmv', '3gp', 'ts'] },
               ],
               properties: ['openFile'],
             });
             if (!result.canceled && result.filePaths.length > 0) {
+              rememberDialogDir(result.filePaths[0]);
               mainWindow.webContents.send('file-selected', result.filePaths[0]);
             }
           },
@@ -337,10 +350,11 @@ for (const [channel, fmt] of Object.entries(EXPORT_FORMATS)) {
   ipcMain.handle(channel, async (_, { transcript, filename, summary }) => {
     const result = await dialog.showSaveDialog(mainWindow, {
       title: `Save Transcript as ${fmt.title}`,
-      defaultPath: `${filename}.${fmt.ext}`,
+      defaultPath: path.join(lastDialogDir(), `${filename}.${fmt.ext}`),
       filters: [{ name: fmt.name, extensions: [fmt.ext] }],
     });
     if (result.canceled) return null;
+    rememberDialogDir(result.filePath);
     await fmt.write(transcript, filename, result.filePath, summary ?? null);
     return result.filePath;
   });
