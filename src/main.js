@@ -230,7 +230,7 @@ ipcMain.handle('summarize', async (_, text) => {
   const controller = new AbortController();
   summaryController = controller;
   try {
-    return await summarizeTranscript(text, key, controller.signal);
+    return await summarizeTranscript(text, key, 'overview', controller.signal);
   } catch (err) {
     throw new Error(summaryErrorMessage(err), { cause: err });
   } finally {

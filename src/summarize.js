@@ -3,7 +3,8 @@
 // they can be unit-tested without a network.
 
 const MODEL = 'claude-opus-5-5';
-const MAX_TOPICS = 6;
+const MAX_TOPICS = { overview: 6, notes: 8 };
+const MAX_POINTS = 8;
 
 const SUMMARY_SCHEMA = {
   type: 'object',
@@ -26,22 +27,61 @@ const SUMMARY_SCHEMA = {
   additionalProperties: false,
 };
 
+const NOTES_SCHEMA = {
+  ...SUMMARY_SCHEMA,
+  properties: {
+    ...SUMMARY_SCHEMA.properties,
+    topics: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          ...SUMMARY_SCHEMA.properties.topics.items.properties,
+          points: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['title', 'startSec', 'points'],
+        additionalProperties: false,
+      },
+    },
+  },
+};
+
+// Shared by both prompts.
+const TIMESTAMP_RULE = [
+  'If the transcript has timestamp markers like [HH:MM:SS.mmm --> HH:MM:SS.mmm], set each topic\'s startSec to the',
+  'number of seconds where that topic begins; otherwise set startSec to null.',
+].join(' ');
+const FAITHFUL_RULE = 'Write in the same language as the transcript. Do not invent details that are not in the transcript.';
+
 const SYSTEM_PROMPT = [
   'You summarize podcast and audio transcripts for a listener who is deciding whether to listen.',
   'Write an overview of at most 3 sentences saying what the recording is about and who is talking, if that is clear.',
   'Then list the 4 to 6 main topics in the order they come up, each as a short title of a few words.',
-  'If the transcript has timestamp markers like [HH:MM:SS.mmm --> HH:MM:SS.mmm], set each topic\'s startSec to the',
-  'number of seconds where that topic begins; otherwise set startSec to null.',
-  'Write in the same language as the transcript. Do not invent details that are not in the transcript.',
+  TIMESTAMP_RULE,
+  FAITHFUL_RULE,
+].join(' ');
+
+const NOTES_PROMPT = [
+  'You take notes on podcast and audio transcripts, as if you had listened and written down what was said,',
+  'for a reader who wants to know what was said without listening.',
+  'Write an overview of at most 3 sentences saying what the recording is about and who is talking, if that is clear.',
+  'Then list the 4 to 8 main topics in the order they come up, each as a short title of a few words,',
+  'with 3 to 6 short points under each: the concrete names, numbers, decisions, claims and notable quotes from that part.',
+  'Each point is one short line, not a full paragraph.',
+  TIMESTAMP_RULE,
+  FAITHFUL_RULE,
 ].join(' ');
 
 /**
- * @typedef {{title: string, startSec: number | null}} SummaryTopic
- * @typedef {{overview: string, topics: SummaryTopic[], createdAt: number}} Summary
+ * @typedef {'overview' | 'notes'} SummaryKind
+ * @typedef {{title: string, startSec: number | null, points?: string[]}} SummaryTopic
+ * @typedef {{kind?: SummaryKind, overview: string, topics: SummaryTopic[], createdAt: number}} Summary
+ *   `kind` is missing on summaries saved before notes existed; those are overviews.
  */
 
-/** @param {string} transcript */
-function buildSummaryRequest(transcript) {
+/** @param {string} transcript @param {SummaryKind} [kind] */
+function buildSummaryRequest(transcript, kind = 'overview') {
+  const notes = kind === 'notes';
   return {
     model: MODEL,
     max_tokens: 16000,
@@ -49,9 +89,9 @@ function buildSummaryRequest(transcript) {
     fallbacks: 'default',
     output_config: {
       effort: 'low',
-      format: { type: 'json_schema', schema: SUMMARY_SCHEMA },
+      format: { type: 'json_schema', schema: notes ? NOTES_SCHEMA : SUMMARY_SCHEMA },
     },
-    system: SYSTEM_PROMPT,
+    system: notes ? NOTES_PROMPT : SYSTEM_PROMPT,
     messages: [{ role: 'user', content: transcript }],
   };
 }
@@ -59,22 +99,34 @@ function buildSummaryRequest(transcript) {
 /**
  * Validates the model's JSON and trims it to what the card shows.
  * @param {unknown} raw
+ * @param {SummaryKind} [kind]
  * @param {() => number} [now]
  * @returns {Summary}
  */
-function normalizeSummary(raw, now = Date.now) {
+function normalizeSummary(raw, kind = 'overview', now = Date.now) {
+  const notes = kind === 'notes';
   const obj = /** @type {any} */ (raw);
   const overview = typeof obj?.overview === 'string' ? obj.overview.trim() : '';
   if (!overview) throw new Error('Invalid summary');
   const topics = (Array.isArray(obj.topics) ? obj.topics : [])
     .filter((t) => typeof t?.title === 'string' && t.title.trim())
-    .slice(0, MAX_TOPICS)
+    .slice(0, MAX_TOPICS[notes ? 'notes' : 'overview'])
     .map((t) => ({
       title: t.title.trim(),
       startSec: typeof t.startSec === 'number' && Number.isFinite(t.startSec) && t.startSec >= 0
         ? t.startSec : null,
+      ...(notes ? { points: normalizePoints(t.points) } : {}),
     }));
-  return { overview, topics, createdAt: now() };
+  return { kind: notes ? 'notes' : 'overview', overview, topics, createdAt: now() };
+}
+
+/** Each point on one line: model output can carry line breaks or tabs. @param {unknown} points */
+function normalizePoints(points) {
+  return (Array.isArray(points) ? points : [])
+    .filter((p) => typeof p === 'string')
+    .map((p) => p.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, MAX_POINTS);
 }
 
 // Shared with the renderer, which loads ui-logic.js as a classic script.
@@ -86,16 +138,21 @@ function topicLine(t, wrap) {
   return time ? `${wrap(time)} ${t.title}` : t.title;
 }
 
+/** The export heading for a summary. @param {Summary} s */
+function summaryHeading(s) {
+  return s.kind === 'notes' ? 'Notes' : 'Summary';
+}
+
 /** @param {Summary} s */
 function summaryToText(s) {
-  const lines = s.topics.map((t) => `• ${topicLine(t, (x) => x)}`);
-  return `Summary\n\n${s.overview}\n\n${lines.join('\n')}\n`;
+  const lines = s.topics.flatMap((t) => [`• ${topicLine(t, (x) => x)}`, ...(t.points ?? []).map((p) => `    – ${p}`)]);
+  return `${summaryHeading(s)}\n\n${s.overview}\n\n${lines.join('\n')}\n`;
 }
 
 /** @param {Summary} s */
 function summaryToMarkdown(s) {
-  const lines = s.topics.map((t) => `- ${topicLine(t, (x) => `**${x}**`)}`);
-  return `## Summary\n\n${s.overview}\n\n${lines.join('\n')}\n`;
+  const lines = s.topics.flatMap((t) => [`- ${topicLine(t, (x) => `**${x}**`)}`, ...(t.points ?? []).map((p) => `  - ${p}`)]);
+  return `## ${summaryHeading(s)}\n\n${s.overview}\n\n${lines.join('\n')}\n`;
 }
 
 /** Thrown for outcomes whose message is already written for people. */
@@ -104,17 +161,18 @@ class SummaryError extends Error {}
 /**
  * @param {string} transcript
  * @param {string} apiKey
+ * @param {SummaryKind} [kind]
  * @param {AbortSignal} [signal]
  * @param {any} [client] injectable for tests; defaults to a real SDK client
  * @returns {Promise<Summary>}
  */
-async function summarizeTranscript(transcript, apiKey, signal, client) {
+async function summarizeTranscript(transcript, apiKey, kind = 'overview', signal, client) {
   if (!transcript || !hasSpokenText(transcript)) throw new SummaryError('Nothing to summarize.');
   if (!client) {
     const Anthropic = require('@anthropic-ai/sdk').default;
     client = new Anthropic({ apiKey });
   }
-  const response = await client.beta.messages.create(buildSummaryRequest(transcript), { signal });
+  const response = await client.beta.messages.create(buildSummaryRequest(transcript, kind), { signal });
   if (response.stop_reason === 'refusal') {
     throw new SummaryError('Claude declined to summarize this transcript.');
   }
@@ -127,7 +185,7 @@ async function summarizeTranscript(transcript, apiKey, signal, client) {
   const lastFallback = response.content.map((b) => b.type).lastIndexOf('fallback');
   const text = response.content.slice(lastFallback + 1).filter((b) => b.type === 'text').pop()?.text;
   try {
-    return normalizeSummary(JSON.parse(text));
+    return normalizeSummary(JSON.parse(text), kind);
   } catch {
     throw new SummaryError('Claude returned a summary the app couldn\'t read. Try again.');
   }
@@ -171,7 +229,7 @@ function summaryErrorMessage(err) {
 }
 
 module.exports = {
-  SUMMARY_SCHEMA, buildSummaryRequest, normalizeSummary,
-  formatTopicTime, summaryToText, summaryToMarkdown,
+  SUMMARY_SCHEMA, NOTES_SCHEMA, buildSummaryRequest, normalizeSummary,
+  formatTopicTime, summaryHeading, summaryToText, summaryToMarkdown,
   summarizeTranscript, summaryErrorMessage,
 };
