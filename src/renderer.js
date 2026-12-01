@@ -1040,7 +1040,9 @@ function renderSummary() {
   btnSummarize.title = view.summarizeEnabled ? '' : 'Add your Anthropic API key in Settings to summarize';
 
   for (const b of summaryKindSwitch.querySelectorAll('button')) {
-    b.setAttribute('aria-checked', String(b.dataset.kind === shownKind));
+    const checked = b.dataset.kind === shownKind;
+    b.setAttribute('aria-checked', String(checked));
+    b.tabIndex = checked ? 0 : -1; // one Tab stop; arrows move within the switch
   }
   const waitTitle = view.blockedBy ? `Wait for the ${KIND_WORD[view.blockedBy]} to finish` : '';
 
@@ -1115,12 +1117,28 @@ function clearSummary() {
   renderSummary();
 }
 
+/** Pick a kind on the switch (click or arrow keys). Never starts a request. @param {SummaryKind} kind */
+function chooseKind(kind) {
+  shownKind = kind;
+  writeLastChosen(kind);
+  renderSummary();
+}
 summaryKindSwitch.addEventListener('click', (e) => {
   const button = /** @type {HTMLElement | null} */ (/** @type {HTMLElement} */ (e.target).closest('button[data-kind]'));
   if (!button) return;
-  shownKind = button.dataset.kind === 'notes' ? 'notes' : 'overview';
-  writeLastChosen(shownKind);
-  renderSummary();
+  chooseKind(button.dataset.kind === 'notes' ? 'notes' : 'overview');
+});
+// Radio-group keys: with two kinds, every arrow flips; Home/End pick the ends.
+summaryKindSwitch.addEventListener('keydown', (e) => {
+  /** @type {SummaryKind | null} */
+  let kind = null;
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) kind = UiLogic.otherKind(shownKind);
+  else if (e.key === 'Home') kind = 'overview';
+  else if (e.key === 'End') kind = 'notes';
+  if (!kind) return;
+  e.preventDefault();
+  chooseKind(kind);
+  /** @type {HTMLElement | null} */ (summaryKindSwitch.querySelector(`[data-kind="${kind}"]`))?.focus();
 });
 btnSummarize.addEventListener('click', () => runSummary(readLastChosen()));
 summaryRegen.addEventListener('click', () => runSummary(shownKind));
