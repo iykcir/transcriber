@@ -78,26 +78,68 @@ function canLoadMedia(state) {
   return state !== 'recording' && state !== 'transcribing';
 }
 
+/** @typedef {'overview' | 'notes'} SummaryKind */
+
+/** @param {SummaryKind} kind @returns {SummaryKind} */
+function otherKind(kind) {
+  return kind === 'notes' ? 'overview' : 'notes';
+}
+
 /**
- * What the Summary card and Summarize button show. Saved summaries stay
- * visible without a key (read-only); making new ones needs a key. A failed
- * regenerate keeps the previous summary on screen with an error line, so
- * what you see always matches what gets exported.
- * @param {{hasKey: boolean, summary: object | null, status: 'idle'|'running'|'error'}} s
- * Without a key the Summarize button still shows, grayed out, so the feature
- * can be found; `summarizeEnabled` is false until a key is saved.
- * @returns {{card: 'hidden'|'running'|'error'|'summary', showSummarizeButton: boolean,
- *            summarizeEnabled: boolean, canRegenerate: boolean, showError: boolean}}
+ * Which kind the Summary card opens on: a kind being made; else the kind the
+ * user last chose on the switch, if this transcript has it; else the kind it
+ * has; else the last chosen kind.
+ * @param {{summaries: {overview?: object, notes?: object}, running: SummaryKind | null, lastChosen: SummaryKind}} s
+ * @returns {SummaryKind}
  */
-function summaryView({ hasKey, summary, status }) {
-  const failed = hasKey && status === 'error';
-  const base = { summarizeEnabled: hasKey };
-  if (hasKey && status === 'running') {
-    return { card: 'running', showSummarizeButton: false, ...base, canRegenerate: false, showError: false };
-  }
-  if (summary) return { card: 'summary', showSummarizeButton: false, ...base, canRegenerate: hasKey, showError: failed };
-  if (failed) return { card: 'error', showSummarizeButton: false, ...base, canRegenerate: true, showError: true };
-  return { card: 'hidden', showSummarizeButton: true, ...base, canRegenerate: false, showError: false };
+function pickSummaryKind({ summaries, running, lastChosen }) {
+  if (running) return running;
+  if (summaries[lastChosen]) return lastChosen;
+  const other = otherKind(lastChosen);
+  return summaries[other] ? other : lastChosen;
+}
+
+/**
+ * What the Summary card and Summarize button show, for the kind on screen.
+ * Saved summaries stay visible without a key (read-only); making new ones
+ * needs a key, and a running or failed request only counts while a key is
+ * saved (removing the key aborts it). A failed remake keeps the previous
+ * summary on screen with an error line, so what you see matches the export.
+ * Only one kind is made at a time: while one runs, `blockedBy` names it on
+ * the other kind's view so its Make and ⟳ can be disabled.
+ * @param {{hasKey: boolean, summaries: {overview?: object, notes?: object}, shown: SummaryKind,
+ *          running: SummaryKind | null, errorKind: SummaryKind | null}} s
+ * @returns {{card: 'hidden'|'running'|'error'|'summary'|'empty', showSummarizeButton: boolean,
+ *            summarizeEnabled: boolean, canRegenerate: boolean, canMake: boolean,
+ *            blockedBy: SummaryKind | null, showError: boolean}}
+ */
+function summaryView({ hasKey, summaries, shown, running, errorKind }) {
+  const run = hasKey ? running : null;
+  const failed = hasKey ? errorKind : null;
+  /** @type {'hidden'|'running'|'error'|'summary'|'empty'} */
+  let card;
+  if (!summaries.overview && !summaries.notes && !run && !failed) card = 'hidden';
+  else if (run === shown) card = 'running';
+  else if (summaries[shown]) card = 'summary';
+  else if (failed === shown) card = 'error';
+  else card = 'empty';
+  return {
+    card,
+    showSummarizeButton: card === 'hidden',
+    summarizeEnabled: hasKey,
+    canRegenerate: card === 'summary' && hasKey,
+    canMake: card === 'empty' && hasKey,
+    blockedBy: run && run !== shown ? run : null,
+    showError: failed === shown,
+  };
+}
+
+/**
+ * The summary an export includes: the kind on screen, else the other kind.
+ * @param {{overview?: object, notes?: object}} summaries @param {SummaryKind} shown
+ */
+function exportSummary(summaries, shown) {
+  return summaries[shown] ?? summaries[otherKind(shown)] ?? null;
 }
 
 /**
@@ -195,6 +237,6 @@ function statsLabel(words, durationSec = 0) {
 }
 
 const UiLogic = { countWords, statsLabel, shortcutAction, isCancelledError, errorMessage, progressText, canLoadMedia, relativeTime,
-  summaryView, shouldAutoSummarize, hasSpokenText, formatTopicTime, podcastLinkKind };
+  summaryView, otherKind, pickSummaryKind, exportSummary, shouldAutoSummarize, hasSpokenText, formatTopicTime, podcastLinkKind };
 if (typeof module !== 'undefined') module.exports = UiLogic;
 else globalThis.UiLogic = UiLogic;

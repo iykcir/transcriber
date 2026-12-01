@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { shortcutAction, isCancelledError, progressText, canLoadMedia, errorMessage, relativeTime, summaryView, formatTopicTime, shouldAutoSummarize, hasSpokenText } = require('../src/ui-logic');
+const { shortcutAction, isCancelledError, progressText, canLoadMedia, errorMessage, relativeTime, summaryView, pickSummaryKind, exportSummary, otherKind, formatTopicTime, shouldAutoSummarize, hasSpokenText } = require('../src/ui-logic');
 const UiLogic = require('../src/ui-logic');
 
 const ctx = (state, o = {}) => ({ state, exportMenuOpen: false, settingsOpen: false, ...o });
@@ -74,60 +74,8 @@ test('relativeTime', () => {
   assert.equal(relativeTime(new Date(2025, 11, 30, 9, 0).getTime(), now), 'Dec 30, 2025');
 });
 
-const sum = { overview: 'O.', topics: [], createdAt: 0 };
-
-test('summaryView: no key, no summary shows a grayed-out Summarize button', () => {
-  assert.deepEqual(summaryView({ hasKey: false, summary: null, status: 'idle' }),
-    { card: 'hidden', showSummarizeButton: true, summarizeEnabled: false, canRegenerate: false, showError: false });
-});
-
-test('summaryView: no key shows a saved summary read-only', () => {
-  assert.deepEqual(summaryView({ hasKey: false, summary: sum, status: 'idle' }),
-    { card: 'summary', showSummarizeButton: false, summarizeEnabled: false, canRegenerate: false, showError: false });
-});
-
-test('summaryView: key and no summary offers the Summarize button', () => {
-  assert.deepEqual(summaryView({ hasKey: true, summary: null, status: 'idle' }),
-    { card: 'hidden', showSummarizeButton: true, summarizeEnabled: true, canRegenerate: false, showError: false });
-});
-
-test('summaryView: running shows the running card and no button', () => {
-  const v = summaryView({ hasKey: true, summary: null, status: 'running' });
-  assert.equal(v.card, 'running');
-  assert.equal(v.showSummarizeButton, false);
-});
-
-test('summaryView: error offers Retry', () => {
-  const v = summaryView({ hasKey: true, summary: null, status: 'error' });
-  assert.equal(v.card, 'error');
-  assert.equal(v.canRegenerate, true);
-});
-
-test('summaryView: key and summary can regenerate', () => {
-  assert.deepEqual(summaryView({ hasKey: true, summary: sum, status: 'idle' }),
-    { card: 'summary', showSummarizeButton: false, summarizeEnabled: true, canRegenerate: true, showError: false });
-});
-
-test('summaryView: without a key a stale running or error status falls back', () => {
-  assert.equal(summaryView({ hasKey: false, summary: null, status: 'error' }).card, 'hidden');
-  assert.equal(summaryView({ hasKey: false, summary: null, status: 'error' }).showSummarizeButton, true);
-  assert.equal(summaryView({ hasKey: false, summary: null, status: 'running' }).summarizeEnabled, false);
-  assert.equal(summaryView({ hasKey: false, summary: sum, status: 'running' }).card, 'summary');
-});
-
 test('formatTopicTime is shared with the renderer', () => {
   assert.equal(formatTopicTime(245), '4:05');
-});
-
-test('summaryView: a failed regenerate keeps the old summary with an error line', () => {
-  assert.deepEqual(summaryView({ hasKey: true, summary: sum, status: 'error' }),
-    { card: 'summary', showSummarizeButton: false, summarizeEnabled: true, canRegenerate: true, showError: true });
-});
-
-test('summaryView: a first-time failure shows the error card', () => {
-  const v = summaryView({ hasKey: true, summary: null, status: 'error' });
-  assert.equal(v.card, 'error');
-  assert.equal(v.showError, true);
 });
 
 const auto = (o = {}) => shouldAutoSummarize({ autoSummarize: true, hasKey: true, text: 'Hello.', sameMedia: true, ...o });
@@ -202,4 +150,77 @@ test('statsLabel shows words and, when known, the audio length', () => {
   assert.equal(UiLogic.statsLabel(1), '1 word');
   assert.equal(UiLogic.statsLabel(1204, 725), '1,204 words · 12:05');
   assert.equal(UiLogic.statsLabel(9000, 3725), '9,000 words · 1:02:05');
+});
+
+const ov = { kind: 'overview', overview: 'O.', topics: [], createdAt: 0 };
+const nt = { kind: 'notes', overview: 'N.', topics: [], createdAt: 0 };
+const v = (o) => summaryView({ hasKey: true, summaries: {}, shown: 'overview', running: null, errorKind: null, ...o });
+
+test('otherKind flips between the two kinds', () => {
+  assert.equal(otherKind('overview'), 'notes');
+  assert.equal(otherKind('notes'), 'overview');
+});
+
+test('pickSummaryKind follows the open rules', () => {
+  assert.equal(pickSummaryKind({ summaries: { overview: ov }, running: 'notes', lastChosen: 'overview' }), 'notes');
+  assert.equal(pickSummaryKind({ summaries: { overview: ov, notes: nt }, running: null, lastChosen: 'notes' }), 'notes');
+  assert.equal(pickSummaryKind({ summaries: { overview: ov }, running: null, lastChosen: 'notes' }), 'overview');
+  assert.equal(pickSummaryKind({ summaries: {}, running: null, lastChosen: 'notes' }), 'notes');
+});
+
+test('summaryView: nothing yet hides the card and offers Summarize', () => {
+  assert.deepEqual(v({}), { card: 'hidden', showSummarizeButton: true, summarizeEnabled: true,
+    canRegenerate: false, canMake: false, blockedBy: null, showError: false });
+  assert.equal(v({ hasKey: false }).summarizeEnabled, false);
+});
+
+test('summaryView: the shown kind exists', () => {
+  const r = v({ summaries: { overview: ov } });
+  assert.equal(r.card, 'summary');
+  assert.equal(r.showSummarizeButton, false);
+  assert.equal(r.canRegenerate, true);
+  assert.equal(v({ hasKey: false, summaries: { overview: ov } }).card, 'summary');
+  assert.equal(v({ hasKey: false, summaries: { overview: ov } }).canRegenerate, false);
+});
+
+test('summaryView: the shown kind is missing offers Make only with a key', () => {
+  const r = v({ summaries: { overview: ov }, shown: 'notes' });
+  assert.equal(r.card, 'empty');
+  assert.equal(r.canMake, true);
+  assert.equal(v({ hasKey: false, summaries: { overview: ov }, shown: 'notes' }).canMake, false);
+});
+
+test('summaryView: running shows on its own view and blocks the other', () => {
+  assert.equal(v({ running: 'notes', shown: 'notes' }).card, 'running');
+  const other = v({ running: 'notes', shown: 'overview', summaries: { overview: ov } });
+  assert.equal(other.card, 'summary');
+  assert.equal(other.blockedBy, 'notes');
+  assert.equal(v({ running: 'notes', shown: 'overview' }).card, 'empty');
+  assert.equal(v({ running: 'notes', shown: 'notes' }).blockedBy, null);
+});
+
+test('summaryView: removing the key while running leaves nothing blocked or makeable', () => {
+  const r = summaryView({ hasKey: false, summaries: { overview: ov }, shown: 'notes', running: 'notes', errorKind: null });
+  assert.equal(r.card, 'empty');
+  assert.equal(r.blockedBy, null);
+  assert.equal(r.canMake, false);
+});
+
+test('summaryView: an error shows on the failed kind only', () => {
+  assert.equal(v({ errorKind: 'notes', shown: 'notes' }).card, 'error');
+  assert.equal(v({ errorKind: 'notes', shown: 'notes' }).showError, true);
+  assert.equal(v({ errorKind: 'notes', shown: 'notes', summaries: { notes: nt } }).showError, true);
+  assert.equal(v({ errorKind: 'notes', shown: 'overview', summaries: { overview: ov } }).showError, false);
+});
+
+test('summaryView: a stale error without a key falls back to the Summarize button', () => {
+  const r = summaryView({ hasKey: false, summaries: {}, shown: 'overview', running: null, errorKind: 'overview' });
+  assert.equal(r.card, 'hidden');
+  assert.equal(r.showError, false);
+});
+
+test('exportSummary prefers the shown kind, then the other, then null', () => {
+  assert.equal(exportSummary({ overview: ov, notes: nt }, 'notes'), nt);
+  assert.equal(exportSummary({ overview: ov }, 'notes'), ov);
+  assert.equal(exportSummary({}, 'overview'), null);
 });
