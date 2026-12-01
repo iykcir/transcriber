@@ -56,7 +56,7 @@ async function exportPDF(transcript, title, outputPath, summary = null) {
       for (const t of summary.topics) {
         const time = formatTopicTime(t.startSec);
         doc.text(`•  ${time ? `${time}  ` : ''}${t.title}`, { lineGap: 2 });
-        for (const point of t.points ?? []) doc.text(`–  ${point}`, { indent: 18, lineGap: 2 });
+        for (const point of t.points ?? []) doc.text(`–  ${point}`, { indent: 18, indentAllLines: true, lineGap: 2 });
       }
       doc.moveDown(0.8);
       doc

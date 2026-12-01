@@ -973,9 +973,8 @@ let currentSummaries = {};
 let shownKind = 'overview';
 /** @type {SummaryKind | null} */
 let runningKind = null;
-/** @type {SummaryKind | null} */
-let errorKind = null;
-let summaryErrorText = '';
+/** Each kind's last error message, until that kind is made again. @type {{overview?: string, notes?: string}} */
+let summaryErrors = {};
 let hasApiKey = false;
 let autoSummarize = false;
 /** @type {SummaryKind} */
@@ -1033,7 +1032,7 @@ function topicItem(t) {
 }
 
 function renderSummary() {
-  const view = UiLogic.summaryView({ hasKey: hasApiKey, summaries: currentSummaries, shown: shownKind, running: runningKind, errorKind });
+  const view = UiLogic.summaryView({ hasKey: hasApiKey, summaries: currentSummaries, shown: shownKind, running: runningKind, errors: summaryErrors });
   summaryCard.hidden = view.card === 'hidden';
   summaryCard.dataset.view = view.card;
   btnSummarize.style.display = view.showSummarizeButton ? '' : 'none';
@@ -1065,7 +1064,7 @@ function renderSummary() {
   const running = view.card === 'running';
   summaryCard.dataset.error = view.showError ? '1' : '';
   summaryStatusEl.hidden = !running && !view.showError;
-  summaryStatusText.textContent = running ? (shownKind === 'notes' ? 'Making notes…' : 'Summarizing…') : summaryErrorText;
+  summaryStatusText.textContent = running ? (shownKind === 'notes' ? 'Making notes…' : 'Summarizing…') : view.errorText;
   summaryAction.textContent = running ? 'Cancel' : 'Retry';
   summaryAction.disabled = !running && !!view.blockedBy;
   summaryAction.title = running ? '' : waitTitle;
@@ -1079,8 +1078,8 @@ async function runSummary(kind) {
   const historyId = currentHistoryId;
   runningKind = kind;
   shownKind = kind; // show the run, without changing the remembered choice
-  if (errorKind === kind) errorKind = null;
-  summaryErrorText = '';
+  summaryErrors = { ...summaryErrors }; // only this kind's error is retried
+  delete summaryErrors[kind];
   renderSummary();
   try {
     const summary = await api.summarize(transcriptEl.value, kind);
@@ -1092,8 +1091,7 @@ async function runSummary(kind) {
     if (run !== summaryRun || generation !== mediaGeneration) return;
     runningKind = null;
     if (!UiLogic.isCancelledError(e)) {
-      errorKind = kind;
-      summaryErrorText = UiLogic.errorMessage(e) || 'Summarizing failed.';
+      summaryErrors = { ...summaryErrors, [kind]: UiLogic.errorMessage(e) || 'Summarizing failed.' };
     }
   }
   renderSummary();
@@ -1112,8 +1110,7 @@ function clearSummary() {
   summaryRun++;
   currentSummaries = {};
   runningKind = null;
-  errorKind = null;
-  summaryErrorText = '';
+  summaryErrors = {};
   shownKind = readLastChosen();
   renderSummary();
 }

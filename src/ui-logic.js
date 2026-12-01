@@ -107,21 +107,25 @@ function pickSummaryKind({ summaries, running, lastChosen }) {
  * summary on screen with an error line, so what you see matches the export.
  * Only one kind is made at a time: while one runs, `blockedBy` names it on
  * the other kind's view so its Make and ⟳ can be disabled.
+ * Each kind keeps its own error message, so one kind's failure still reads
+ * right while the other kind is made.
  * @param {{hasKey: boolean, summaries: {overview?: object, notes?: object}, shown: SummaryKind,
- *          running: SummaryKind | null, errorKind: SummaryKind | null}} s
+ *          running: SummaryKind | null, errors: {overview?: string, notes?: string}}} s
  * @returns {{card: 'hidden'|'running'|'error'|'summary'|'empty', showSummarizeButton: boolean,
  *            summarizeEnabled: boolean, canRegenerate: boolean, canMake: boolean,
- *            blockedBy: SummaryKind | null, showError: boolean}}
+ *            blockedBy: SummaryKind | null, showError: boolean, errorText: string}}
  */
-function summaryView({ hasKey, summaries, shown, running, errorKind }) {
+function summaryView({ hasKey, summaries, shown, running, errors }) {
   const run = hasKey ? running : null;
-  const failed = hasKey ? errorKind : null;
+  const failedOverview = hasKey && !!errors.overview;
+  const failedNotes = hasKey && !!errors.notes;
+  const failed = { overview: failedOverview, notes: failedNotes };
   /** @type {'hidden'|'running'|'error'|'summary'|'empty'} */
   let card;
-  if (!summaries.overview && !summaries.notes && !run && !failed) card = 'hidden';
+  if (!summaries.overview && !summaries.notes && !run && !failedOverview && !failedNotes) card = 'hidden';
   else if (run === shown) card = 'running';
   else if (summaries[shown]) card = 'summary';
-  else if (failed === shown) card = 'error';
+  else if (failed[shown]) card = 'error';
   else card = 'empty';
   return {
     card,
@@ -130,7 +134,8 @@ function summaryView({ hasKey, summaries, shown, running, errorKind }) {
     canRegenerate: card === 'summary' && hasKey,
     canMake: card === 'empty' && hasKey,
     blockedBy: run && run !== shown ? run : null,
-    showError: failed === shown,
+    showError: failed[shown],
+    errorText: failed[shown] ? errors[shown] : '',
   };
 }
 

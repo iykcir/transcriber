@@ -894,7 +894,15 @@
       user-select: text;
     }
     #summary-card[hidden] { display: none; }
-    .summary-head { display: flex; align-items: center; gap: 4px; }
+    /* The card scrolls as a whole; the header stays put so the switch and ⟳ are always in reach. */
+    .summary-head {
+      display: flex; align-items: center; gap: 4px;
+      position: sticky; top: -10px; /* the card's top padding */
+      margin: -10px -12px 0; padding: 10px 12px 4px;
+      /* Opaque: the card's own see-through surface, laid over the window colour. */
+      background: linear-gradient(var(--surface), var(--surface)), var(--bg);
+      z-index: 1;
+    }
     .summary-head .spacer { flex: 1; }
     #summary-toggle {
       background: none;

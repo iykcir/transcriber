@@ -154,7 +154,7 @@ test('statsLabel shows words and, when known, the audio length', () => {
 
 const ov = { kind: 'overview', overview: 'O.', topics: [], createdAt: 0 };
 const nt = { kind: 'notes', overview: 'N.', topics: [], createdAt: 0 };
-const v = (o) => summaryView({ hasKey: true, summaries: {}, shown: 'overview', running: null, errorKind: null, ...o });
+const v = (o) => summaryView({ hasKey: true, summaries: {}, shown: 'overview', running: null, errors: {}, ...o });
 
 test('otherKind flips between the two kinds', () => {
   assert.equal(otherKind('overview'), 'notes');
@@ -170,7 +170,7 @@ test('pickSummaryKind follows the open rules', () => {
 
 test('summaryView: nothing yet hides the card and offers Summarize', () => {
   assert.deepEqual(v({}), { card: 'hidden', showSummarizeButton: true, summarizeEnabled: true,
-    canRegenerate: false, canMake: false, blockedBy: null, showError: false });
+    canRegenerate: false, canMake: false, blockedBy: null, showError: false, errorText: '' });
   assert.equal(v({ hasKey: false }).summarizeEnabled, false);
 });
 
@@ -200,21 +200,32 @@ test('summaryView: running shows on its own view and blocks the other', () => {
 });
 
 test('summaryView: removing the key while running leaves nothing blocked or makeable', () => {
-  const r = summaryView({ hasKey: false, summaries: { overview: ov }, shown: 'notes', running: 'notes', errorKind: null });
+  const r = summaryView({ hasKey: false, summaries: { overview: ov }, shown: 'notes', running: 'notes', errors: {} });
   assert.equal(r.card, 'empty');
   assert.equal(r.blockedBy, null);
   assert.equal(r.canMake, false);
 });
 
-test('summaryView: an error shows on the failed kind only', () => {
-  assert.equal(v({ errorKind: 'notes', shown: 'notes' }).card, 'error');
-  assert.equal(v({ errorKind: 'notes', shown: 'notes' }).showError, true);
-  assert.equal(v({ errorKind: 'notes', shown: 'notes', summaries: { notes: nt } }).showError, true);
-  assert.equal(v({ errorKind: 'notes', shown: 'overview', summaries: { overview: ov } }).showError, false);
+test('summaryView: an error shows on the failed kind only, with its own message', () => {
+  const errors = { notes: 'Rate limited.' };
+  assert.equal(v({ errors, shown: 'notes' }).card, 'error');
+  assert.equal(v({ errors, shown: 'notes' }).showError, true);
+  assert.equal(v({ errors, shown: 'notes' }).errorText, 'Rate limited.');
+  assert.equal(v({ errors, shown: 'notes', summaries: { notes: nt } }).showError, true);
+  assert.equal(v({ errors, shown: 'overview', summaries: { overview: ov } }).showError, false);
+  assert.equal(v({ errors, shown: 'overview', summaries: { overview: ov } }).errorText, '');
+});
+
+test('summaryView: one kind failing keeps its message while the other kind is made', () => {
+  const r = v({ errors: { overview: 'Rate limited.' }, running: 'notes', shown: 'overview' });
+  assert.equal(r.card, 'error');
+  assert.equal(r.showError, true);
+  assert.equal(r.errorText, 'Rate limited.');
+  assert.equal(r.blockedBy, 'notes');
 });
 
 test('summaryView: a stale error without a key falls back to the Summarize button', () => {
-  const r = summaryView({ hasKey: false, summaries: {}, shown: 'overview', running: null, errorKind: 'overview' });
+  const r = summaryView({ hasKey: false, summaries: {}, shown: 'overview', running: null, errors: { overview: 'Failed.' } });
   assert.equal(r.card, 'hidden');
   assert.equal(r.showError, false);
 });
