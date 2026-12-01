@@ -61,31 +61,45 @@ test('a missing or corrupt file reads as empty and recovers on write', () => {
   assert.equal(createHistoryStore(file).list().length, 1);
 });
 
-const summary = { overview: 'O.', topics: [{ title: 'A', startSec: 5 }], createdAt: 7 };
+const ov = { kind: 'overview', overview: 'O.', topics: [], createdAt: 1 };
+const notes = { kind: 'notes', overview: 'N.', topics: [{ title: 'T', startSec: null, points: ['p'] }], createdAt: 2 };
 
-test('updateSummary round-trips through get and is left out of list', () => {
+test('get returns an empty summaries object for a new entry', () => {
   const store = createHistoryStore(tmpFile());
   const id = store.add(entry(1));
-  assert.equal(store.updateSummary(id, summary), true);
-  assert.deepEqual(store.get(id).summary, summary);
-  assert.equal(store.list()[0].summary, undefined);
-  assert.equal(store.get(id).text, 'text 1');
+  assert.deepEqual(store.get(id).summaries, {});
+  assert.equal('summary' in store.get(id), false);
 });
 
-test('entries without a summary read back as null', () => {
+test('updateSummary sets one kind and leaves the other alone', () => {
+  const store = createHistoryStore(tmpFile());
+  const id = store.add(entry(1));
+  assert.equal(store.updateSummary(id, 'overview', ov), true);
+  store.updateSummary(id, 'notes', notes);
+  assert.deepEqual(store.get(id).summaries, { overview: ov, notes });
+  assert.equal(store.get(id).text, 'text 1');
+  store.updateSummary(id, 'notes', null);
+  assert.deepEqual(store.get(id).summaries, { overview: ov });
+});
+
+test('a legacy summary reads as the overview and survives adding notes', () => {
   const file = tmpFile();
-  fs.writeFileSync(file, JSON.stringify([{ id: 'old', name: 'n', fileName: 'f', source: 's', createdAt: 1, text: 't' }]));
-  assert.equal(createHistoryStore(file).get('old').summary, null);
+  const legacy = { overview: 'Old.', topics: [], createdAt: 0 };
+  fs.writeFileSync(file, JSON.stringify([{ id: 'x', name: 'n', fileName: 'n', source: 's', createdAt: 0, text: 't', summary: legacy }]));
+  const store = createHistoryStore(file);
+  assert.deepEqual(store.get('x').summaries, { overview: legacy });
+  store.updateSummary('x', 'notes', notes);
+  assert.deepEqual(store.get('x').summaries, { overview: legacy, notes });
+  assert.equal('summary' in JSON.parse(fs.readFileSync(file, 'utf8'))[0], false);
+});
+
+test('list omits summaries', () => {
+  const store = createHistoryStore(tmpFile());
+  const id = store.add(entry(1));
+  store.updateSummary(id, 'notes', notes);
+  assert.equal(store.list()[0].summaries, undefined);
 });
 
 test('updateSummary on a missing id returns false', () => {
-  assert.equal(createHistoryStore(tmpFile()).updateSummary('missing', summary), false);
-});
-
-test('updateSummary with null clears it', () => {
-  const store = createHistoryStore(tmpFile());
-  const id = store.add(entry(1));
-  store.updateSummary(id, summary);
-  store.updateSummary(id, null);
-  assert.equal(store.get(id).summary, null);
+  assert.equal(createHistoryStore(tmpFile()).updateSummary('nope', 'overview', ov), false);
 });
