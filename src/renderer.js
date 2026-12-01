@@ -150,8 +150,14 @@ document.getElementById('record-btn').addEventListener('click', async () => {
   }
 });
 
+const SCREEN_ACCESS_DENIED = 'Screen recording access denied. Allow Transcriber in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen the app.';
+
 document.getElementById('system-audio-btn').addEventListener('click', async () => {
   try {
+    if (await api.isScreenAccessBlocked()) {
+      showError(SCREEN_ACCESS_DENIED);
+      return;
+    }
     const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
     const audioTracks = stream.getAudioTracks();
     stream.getVideoTracks().forEach(t => t.stop());
@@ -159,10 +165,16 @@ document.getElementById('system-audio-btn').addEventListener('click', async () =
       showError('No audio captured. Enable the audio option in the screen picker.');
       return;
     }
+    // Without System Audio Recording permission macOS hands back a track that
+    // is already ended and never delivers samples.
+    if (audioTracks.every(t => t.readyState === 'ended')) {
+      showError('System audio access denied. Allow Transcriber in System Settings → Privacy & Security → Screen & System Audio Recording.');
+      return;
+    }
     startRecordingWithStream(new MediaStream(audioTracks), 'Capturing system audio…');
   } catch (e) {
     if (e.name === 'NotAllowedError') {
-      showError('Screen recording access denied. Check System Settings → Privacy & Security → Screen Recording.');
+      showError(SCREEN_ACCESS_DENIED);
     } else {
       showError(`Could not capture system audio: ${e.message}`);
     }

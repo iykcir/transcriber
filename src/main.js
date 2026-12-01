@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu, shell, net, Notification, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell, net, Notification, safeStorage, session, desktopCapturer, systemPreferences } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -391,7 +391,32 @@ ipcMain.handle('get-file-info', async (_, filePath) => {
   };
 });
 
+// macOS Screen Recording permission. When it's denied, getDisplayMedia fails
+// with an unhelpful "Invalid capture constraints", so the renderer asks first.
+// 'not-determined' is allowed through so macOS can show its prompt.
+function screenAccessBlocked() {
+  if (process.platform !== 'darwin') return false;
+  const status = systemPreferences.getMediaAccessStatus('screen');
+  return status === 'denied' || status === 'restricted';
+}
+
+ipcMain.handle('screen-access-blocked', () => screenAccessBlocked());
+
 app.whenReady().then(() => {
+  // getDisplayMedia (the System audio button) is refused with "Not supported"
+  // unless the app grants a source. Grant the main screen plus loopback audio;
+  // the renderer drops the video track and keeps only the system audio.
+  session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
+    // Without Screen Recording permission the sources can't be captured.
+    if (screenAccessBlocked()) {
+      callback(null);
+      return;
+    }
+    desktopCapturer.getSources({ types: ['screen'] })
+      .then(sources => callback(sources.length ? { video: sources[0], audio: 'loopback' } : null))
+      .catch(() => callback(null));
+  });
+
   buildMenu();
   createWindow();
 

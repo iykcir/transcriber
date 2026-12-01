@@ -26,6 +26,8 @@ const api = {
   saveSRT:  (data) => ipcRenderer.invoke('save-srt',  data),
   saveMD:   (data) => ipcRenderer.invoke('save-md',   data),
   saveRecording: (buffer) => ipcRenderer.invoke('save-recording', buffer),
+  /** @returns {Promise<boolean>} */
+  isScreenAccessBlocked: () => ipcRenderer.invoke('screen-access-blocked'),
   translateText: (text) => ipcRenderer.invoke('translate-text', text),
   getPathForFile: (file) => webUtils.getPathForFile(file),
   getFileInfo: (filePath) => ipcRenderer.invoke('get-file-info', filePath),
