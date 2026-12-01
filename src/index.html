@@ -14,12 +14,14 @@
       --surface: rgba(255,255,255,0.75);
       --surface-solid: #ffffff;
       --border: rgba(0,0,0,0.10);
+      --dash: rgba(0,0,0,0.18);
       --hover: rgba(0,0,0,0.05);
       --text: #1d1d1f;
       --text-secondary: #6e6e73;
       --accent: #007aff;
       --accent-hover: #0066d6;
       --accent-soft: rgba(0,122,255,0.14);
+      --accent-text: #007aff;
       --danger: #ff3b30;
       --success: #34c759;
       --drop-bg: rgba(0,122,255,0.05);
@@ -36,10 +38,12 @@
         --surface: rgba(44,44,46,0.8);
         --surface-solid: #2c2c2e;
         --border: rgba(255,255,255,0.10);
+        --dash: rgba(255,255,255,0.20);
         --hover: rgba(255,255,255,0.07);
         --text: #f5f5f7;
         --text-secondary: #98989d;
         --accent-soft: rgba(10,132,255,0.22);
+        --accent-text: #4da3ff;
         --drop-bg: rgba(0,122,255,0.08);
         --drop-border: rgba(0,122,255,0.5);
         --toolbar-bg: rgba(28,28,30,0.9);
@@ -144,8 +148,13 @@
       flex-direction: column;
     }
     #export-menu[hidden] { display: none; }
+    #export-menu .ext { color: var(--text-secondary); font-size: 11px; }
+    #export-menu button:hover .ext, #export-menu button:focus-visible .ext { color: rgba(255,255,255,0.8); }
 
     #export-menu button {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
       background: none;
       border: none;
       text-align: left;
@@ -192,7 +201,7 @@
 
     /* ── Drop zone / source bar ────────────────────────────────────────── */
     #dropzone {
-      border: 1.5px dashed var(--border);
+      border: 1.5px dashed var(--dash);
       border-radius: 14px;
       background: var(--surface);
       backdrop-filter: blur(10px);
@@ -221,7 +230,14 @@
       text-align: center;
     }
 
-    #dropzone .mic-icon { color: var(--accent); flex-shrink: 0; }
+    #dropzone .drop-icon { color: var(--accent); flex-shrink: 0; }
+    /* With recents below, the drop zone keeps a fixed height instead of
+       floating its contents in a tall empty box; recents get the rest. */
+    body[data-state="empty"] #main:has(#recents:not([hidden])) #dropzone:not(.has-file) {
+      flex: none;
+      height: 260px;
+      min-height: 0;
+    }
 
     #dropzone .drop-title {
       font-size: 15px;
@@ -230,7 +246,7 @@
     }
 
     #dropzone .drop-sub {
-      font-size: 11px;
+      font-size: 12px;
       color: var(--text-secondary);
     }
 
@@ -359,7 +375,7 @@
     .rec-buttons { display: flex; gap: 8px; margin-top: 4px; }
 
     /* Recent transcripts — under the drop zone, empty state only. */
-    #recents { display: none; flex-direction: column; gap: 4px; max-height: 40%; min-height: 0; flex-shrink: 0; }
+    #recents { display: none; flex-direction: column; gap: 6px; flex: 1; min-height: 0; }
     body[data-state="empty"] #recents:not([hidden]) { display: flex; }
 
     #recents h2 {
@@ -377,6 +393,11 @@
       display: flex;
       flex-direction: column;
       gap: 1px;
+      padding: 4px;
+      min-height: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
     }
 
     #recents-list li {
@@ -391,9 +412,9 @@
       flex: 1;
       min-width: 0;
       display: flex;
-      align-items: baseline;
+      align-items: center;
       gap: 10px;
-      height: 32px;
+      height: 34px;
       padding: 0 10px;
       background: none;
       border: none;
@@ -401,6 +422,7 @@
       text-align: left;
       cursor: pointer;
     }
+    .recent-icon { color: var(--text-secondary); flex-shrink: 0; display: flex; }
     .recent-name {
       font-weight: 500;
       min-width: 0;
@@ -509,6 +531,7 @@
       inset: 0;
       border-radius: 8px;
       overflow: hidden;
+      background: var(--hover);
     }
 
     #waveform-canvas {
@@ -518,20 +541,37 @@
       height: 100%;
     }
 
+    /* Tinted only once trimmed: untrimmed, the whole clip is simply "in". */
     #waveform-selection {
       position: absolute;
       top: 0;
       bottom: 0;
-      background: var(--accent-soft);
       pointer-events: none;
+      transition: background var(--ease);
     }
+    #waveform-wrap.trimmed #waveform-selection { background: var(--accent-soft); }
 
-    .waveform-handle {
+    /* How far whisper has got, swept across the selection while transcribing. */
+    #waveform-done {
       position: absolute;
       top: 0;
       bottom: 0;
-      width: 14px;
-      margin-left: -7px;
+      width: 0;
+      pointer-events: none;
+      background: var(--accent-soft);
+      border-right: 2px solid var(--accent);
+      transition: width 0.4s ease;
+      display: none;
+    }
+    body[data-state="transcribing"] #waveform-done.active { display: block; }
+
+    /* Trim handles: a thin edge line plus a grabbable tab in the middle. */
+    .waveform-handle {
+      position: absolute;
+      top: -3px;
+      bottom: -3px;
+      width: 18px;
+      margin-left: -9px;
       cursor: ew-resize;
       display: flex;
       align-items: center;
@@ -539,11 +579,33 @@
     }
     .waveform-handle::before {
       content: '';
-      width: 3px;
-      height: 100%;
+      position: absolute;
+      left: 8px;
+      width: 2px;
+      top: 0;
+      bottom: 0;
       background: var(--accent);
-      border-radius: 2px;
+      border-radius: 1px;
     }
+    .waveform-handle::after {
+      content: '';
+      position: relative;
+      width: 10px;
+      height: 26px;
+      border-radius: 5px;
+      /* Two white grip lines on the accent tab. */
+      background-color: var(--accent);
+      background-image: linear-gradient(90deg,
+        transparent 3px, rgba(255,255,255,0.85) 3px, rgba(255,255,255,0.85) 4px,
+        transparent 4px, transparent 6px, rgba(255,255,255,0.85) 6px, rgba(255,255,255,0.85) 7px,
+        transparent 7px);
+      background-size: 10px 12px;
+      background-position: center;
+      background-repeat: no-repeat;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.25);
+      transition: transform var(--ease);
+    }
+    .waveform-handle:hover::after, .waveform-handle.dragging::after { transform: scale(1.12); }
 
     #waveform-times {
       display: flex;
@@ -551,7 +613,20 @@
       font-size: 11px;
       color: var(--text-secondary);
       font-variant-numeric: tabular-nums;
+      /* Line the times up with the waveform, not the play button. */
+      padding-left: 34px;
     }
+    #trim-reset {
+      background: none;
+      border: none;
+      padding: 0;
+      margin-left: 6px;
+      color: var(--accent);
+      cursor: pointer;
+      font-size: 11px;
+    }
+    #trim-reset[hidden] { display: none; }
+    body[data-state="transcribing"] #trim-reset { display: none; }
 
     body[data-state="transcribing"] .waveform-handle { pointer-events: none; opacity: 0.5; }
 
@@ -579,9 +654,32 @@
       appearance: none;
       font-weight: 500;
       cursor: pointer;
-      max-width: 200px;
+      max-width: 210px;
+      text-overflow: ellipsis;
     }
     .picker:hover { background-color: var(--border); }
+
+    /* On/off option styled to match the pickers. */
+    .chip-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 12px;
+      border: none;
+      border-radius: 13px;
+      background: var(--hover);
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background var(--ease), color var(--ease);
+    }
+    .chip-toggle:hover { background: var(--border); }
+    .chip-toggle .check { display: none; }
+    .chip-toggle[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-text); }
+    .chip-toggle[aria-pressed="true"] .check { display: block; }
+    body[data-state="transcribing"] .chip-toggle { pointer-events: none; opacity: 0.5; }
 
     /* Optional vocabulary hint, styled to match the pickers. */
     .hint {
@@ -613,14 +711,6 @@
     body[data-state="loaded"]:has(#hint-input:focus) #hint-help { display: block; }
 
     #transcribe-btn { min-width: 150px; }
-    #transcribe-fill {
-      position: absolute;
-      inset: 0 auto 0 0;
-      width: 0;
-      background: rgba(255,255,255,0.22);
-      transition: width 0.3s ease;
-      pointer-events: none;
-    }
     #transcribe-label { position: relative; font-variant-numeric: tabular-nums; }
     body[data-state="transcribing"] #transcribe-btn { cursor: default; }
 
@@ -639,20 +729,104 @@
     }
     #inline-error:empty { display: none; }
 
+    /* ── Live panel (loaded + transcribing) ────────────────────────────── */
+    /* Fills the space under the controls: a hint before the run, then the
+       transcript as whisper writes it. */
+    #live-panel {
+      display: none;
+      flex: 1;
+      min-height: 120px;
+      flex-direction: column;
+      border-top: 1px solid var(--border);
+      position: relative;
+    }
+    body[data-state="loaded"] #live-panel,
+    body[data-state="transcribing"] #live-panel { display: flex; }
+
+    #progress-track {
+      position: absolute;
+      top: -2px;
+      left: 0;
+      right: 0;
+      height: 3px;
+      border-radius: 2px;
+      background: transparent;
+      overflow: hidden;
+    }
+    body[data-state="transcribing"] #progress-track { background: var(--hover); }
+    #progress-bar {
+      height: 100%;
+      width: 0;
+      background: var(--accent);
+      border-radius: 2px;
+      transition: width 0.3s ease;
+    }
+    /* Before whisper reports a percentage: an indeterminate shimmer. */
+    #progress-track.indeterminate #progress-bar {
+      width: 30%;
+      animation: progress-slide 1.2s ease-in-out infinite;
+    }
+    @keyframes progress-slide {
+      from { transform: translateX(-100%); }
+      to   { transform: translateX(340%); }
+    }
+
+    #live-placeholder {
+      margin: auto;
+      text-align: center;
+      color: var(--text-secondary);
+      line-height: 1.6;
+      max-width: 340px;
+    }
+    #live-placeholder strong { color: var(--text); font-weight: 600; }
+    .when-running { display: none; }
+    body[data-state="transcribing"] .when-running { display: inline; }
+    body[data-state="transcribing"] .when-idle { display: none; }
+    /* The "drag to trim" hint is for before the run, not during it. */
+    body[data-state="transcribing"] #trim-duration-label.is-hint { visibility: hidden; }
+
+    #live-text {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 14px max(2px, calc((100% - 680px) / 2));
+      font-family: 'Georgia', 'Times New Roman', serif;
+      font-size: 15px;
+      line-height: 1.7;
+      color: var(--text);
+      user-select: text;
+    }
+    #live-text[hidden], #live-placeholder[hidden] { display: none; }
+    #live-text p { margin: 0; }
+    #live-text .seg { animation: fade-in 400ms ease; }
+    #live-text .live-cursor {
+      display: inline-block;
+      width: 7px;
+      height: 15px;
+      margin-left: 3px;
+      vertical-align: -2px;
+      border-radius: 1px;
+      background: var(--accent);
+      animation: rec-pulse 1.2s ease-in-out infinite;
+    }
+
     /* ── Transcript ────────────────────────────────────────────────────── */
     #transcript-section {
       flex: 1;
       min-height: 160px;
       flex-direction: column;
-      gap: 6px;
+      gap: 10px;
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
     }
 
+    /* Lines capped at a readable length (~75 characters); the padding keeps
+       the scrollbar at the window edge rather than beside the text. */
     #transcript {
       flex: 1;
       min-height: 0;
       border: none;
-      border-top: 1px solid var(--border);
-      padding: 14px 2px;
+      padding: 4px max(2px, calc((100% - 680px) / 2)) 14px;
       background: none;
       font-family: 'Georgia', 'Times New Roman', serif;
       font-size: 15px;
@@ -665,13 +839,39 @@
     }
     #transcript:focus-visible { box-shadow: none; }
 
-    #transcript-footer {
+    /* Everything you can do with the transcript, in one row above it. */
+    #transcript-toolbar {
       display: flex;
       align-items: center;
-      gap: 4px;
+      gap: 6px;
       flex-shrink: 0;
+      flex-wrap: wrap;
     }
-    #transcript-footer .spacer { flex: 1; }
+    #transcript-toolbar .spacer { flex: 1; }
+
+    .tool-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 12px;
+      border: none;
+      border-radius: 13px;
+      background: var(--hover);
+      color: var(--text);
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background var(--ease), color var(--ease);
+    }
+    .tool-btn:hover { background: var(--border); }
+    .tool-btn:disabled { opacity: 0.4; cursor: not-allowed; background: var(--hover); }
+    .tool-btn svg { flex-shrink: 0; }
+    .tool-btn.accent { background: var(--accent-soft); color: var(--accent-text); }
+    .tool-btn.accent:hover { background: var(--accent); color: #fff; }
+    .tool-btn.accent:disabled { background: var(--accent-soft); color: var(--accent-text); }
+    .tool-btn.primary { background: var(--accent); color: #fff; }
+    .tool-btn.primary:hover { background: var(--accent-hover); }
 
     .char-count {
       font-size: 11px;
@@ -682,6 +882,8 @@
     /* ── Summary card (above the transcript) ───────────────────────────── */
     #summary-card {
       flex-shrink: 0;
+      width: min(100%, 706px);
+      align-self: center;
       max-height: 40%;
       overflow-y: auto;
       padding: 10px 12px;
@@ -778,7 +980,17 @@
       margin-bottom: 16px;
     }
 
-    .form-group { margin-bottom: 14px; }
+    .form-group { margin-bottom: 12px; }
+
+    .settings-section {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin: 18px 0 10px;
+    }
+    #settings-title + .settings-section { margin-top: 0; }
 
     .form-group.toggle-group {
       display: flex;
@@ -856,19 +1068,6 @@
   <span id="title-text">Transcriber</span>
   <div class="titlebar-actions">
     <button class="icon-btn" id="update-btn" hidden title="Open the release page to download the new version"></button>
-    <div class="export-wrap">
-      <button class="icon-btn" id="export-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu" title="Export (⌘S)">
-        Export
-        <svg width="10" height="6" viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1l4 4 4-4"/></svg>
-      </button>
-      <div id="export-menu" role="menu" hidden>
-        <button role="menuitem" id="btn-txt">TXT</button>
-        <button role="menuitem" id="btn-md">Markdown</button>
-        <button role="menuitem" id="btn-docx">Word (.docx)</button>
-        <button role="menuitem" id="btn-srt">SRT subtitles</button>
-        <button role="menuitem" id="btn-pdf">PDF</button>
-      </div>
-    </div>
     <button class="icon-btn" id="gear-btn" title="Settings" aria-label="Settings">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <circle cx="12" cy="12" r="3"/>
@@ -883,11 +1082,13 @@
     <div id="dropzone">
       <!-- Only this part's innerHTML is ever replaced (file / recording UI) -->
       <div id="dropzone-content">
-        <svg class="mic-icon" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
-          <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-          <line x1="12" y1="19" x2="12" y2="23"/>
-          <line x1="8" y1="23" x2="16" y2="23"/>
+        <svg class="drop-icon" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <polyline points="14 2 14 8 20 8"/>
+          <line x1="8" y1="14" x2="8" y2="16"/>
+          <line x1="10.5" y1="12" x2="10.5" y2="18"/>
+          <line x1="13" y1="13.5" x2="13" y2="16.5"/>
+          <line x1="15.5" y1="12.5" x2="15.5" y2="17.5"/>
         </svg>
         <div class="drop-text">
           <div class="drop-title">Drop audio or video, or click to browse</div>
@@ -927,24 +1128,25 @@
           <div id="waveform-clip">
             <canvas id="waveform-canvas"></canvas>
             <div id="waveform-selection"></div>
+            <div id="waveform-done"></div>
           </div>
-          <div class="waveform-handle" id="handle-start"></div>
-          <div class="waveform-handle" id="handle-end"></div>
+          <div class="waveform-handle" id="handle-start" title="Drag to set where transcription starts"></div>
+          <div class="waveform-handle" id="handle-end" title="Drag to set where transcription ends"></div>
         </div>
       </div>
       <div id="waveform-times">
         <span id="trim-start-label">0:00</span>
-        <span id="trim-duration-label"></span>
+        <span><span id="trim-duration-label"></span><button id="trim-reset" hidden>Reset</button></span>
         <span id="trim-end-label">0:00</span>
       </div>
     </div>
     <!-- Per-run options + Transcribe -->
     <div id="action-row">
-      <select class="picker" id="model-select" title="Whisper model (downloaded on first use)" aria-label="Model">
-        <option value="tiny">Tiny · fastest</option>
-        <option value="base" selected>Base · recommended</option>
-        <option value="small">Small · more accurate</option>
-        <option value="medium">Medium · very accurate</option>
+      <select class="picker" id="model-select" title="Whisper model: bigger is more accurate but slower. Each downloads once, on first use." aria-label="Model">
+        <option value="tiny">Tiny · fastest, rough</option>
+        <option value="base" selected>Base · fast, good</option>
+        <option value="small">Small · balanced</option>
+        <option value="medium">Medium · slower, accurate</option>
         <option value="turbo">Turbo · most accurate</option>
       </select>
       <select class="picker" id="language-select" title="Spoken language" aria-label="Language">
@@ -964,19 +1166,59 @@
         <option value="ar">Arabic</option>
         <option value="hi">Hindi</option>
       </select>
+      <button class="chip-toggle" id="translate-chip" aria-pressed="false" title="Have Whisper translate the speech into English as it transcribes">
+        <svg class="check" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+        Translate to English
+      </button>
       <input class="hint" id="hint-input" type="text" maxlength="600" spellcheck="false"
         placeholder="Spelling hints…" aria-label="Spelling hints" aria-describedby="hint-help" />
       <div class="spacer"></div>
       <button class="btn-ghost" id="cancel-btn">Cancel</button>
       <button class="btn-primary" id="transcribe-btn">
-        <span id="transcribe-fill"></span>
         <span id="transcribe-label">Transcribe<kbd>⌘↩</kbd></span>
       </button>
     </div>
     <div id="hint-help">Optional: names or terms to spell exactly, separated by commas — e.g. Okonkwo, Kubernetes, MBS</div>
     <div id="inline-error" role="alert"></div>
+    <!-- Live panel: a hint before the run, then the transcript as it's written -->
+    <div id="live-panel">
+      <div id="progress-track" role="progressbar" aria-label="Transcription progress" aria-valuemin="0" aria-valuemax="100">
+        <div id="progress-bar"></div>
+      </div>
+      <p id="live-placeholder">
+        <span class="when-idle">Press <strong>Transcribe</strong> (⌘↩) and the transcript will appear here as it's written.</span>
+        <span class="when-running">Listening… the first lines appear after about 30 seconds of audio.</span>
+      </p>
+      <div id="live-text" hidden aria-live="polite"></div>
+    </div>
     <!-- Transcript -->
     <div id="transcript-section">
+      <div id="transcript-toolbar">
+        <span id="char-count" class="char-count"></span>
+        <div class="spacer"></div>
+        <button class="tool-btn" id="btn-translate" style="display:none">Translate to English</button>
+        <button class="tool-btn accent" id="btn-summarize" style="display:none">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="16" y2="18"/><circle cx="3.5" cy="6" r="1"/><circle cx="3.5" cy="12" r="1"/><circle cx="3.5" cy="18" r="1"/></svg>
+          Summarize
+        </button>
+        <button class="tool-btn" id="btn-copy" title="Copy (⌘⇧C)">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          Copy
+        </button>
+        <div class="export-wrap">
+          <button class="tool-btn primary" id="export-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu" title="Export (⌘S)">
+            Export
+            <svg width="10" height="6" viewBox="0 0 10 6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1l4 4 4-4"/></svg>
+          </button>
+          <div id="export-menu" role="menu" hidden>
+            <button role="menuitem" id="btn-txt">Plain text <span class="ext">.txt</span></button>
+            <button role="menuitem" id="btn-md">Markdown <span class="ext">.md</span></button>
+            <button role="menuitem" id="btn-docx">Word <span class="ext">.docx</span></button>
+            <button role="menuitem" id="btn-srt">Subtitles <span class="ext">.srt</span></button>
+            <button role="menuitem" id="btn-pdf">PDF <span class="ext">.pdf</span></button>
+          </div>
+        </div>
+      </div>
       <section id="summary-card" hidden aria-label="Summary">
         <div class="summary-head">
           <button id="summary-toggle" aria-expanded="true">Summary <span class="chev">▾</span></button>
@@ -990,13 +1232,6 @@
         </div>
       </section>
       <textarea id="transcript" spellcheck="true" placeholder="Your transcript will appear here…"></textarea>
-      <div id="transcript-footer">
-        <span id="char-count" class="char-count"></span>
-        <div class="spacer"></div>
-        <button class="btn-ghost" id="btn-summarize" style="display:none">Summarize</button>
-        <button class="btn-ghost" id="btn-translate" style="display:none">Translate to English</button>
-        <button class="btn-ghost" id="btn-copy" title="Copy (⌘⇧C)">Copy</button>
-      </div>
     </div>
   </div>
 </div>
@@ -1004,8 +1239,9 @@
 <div id="settings-overlay">
   <div id="settings-panel" role="dialog" aria-labelledby="settings-title">
     <h2 id="settings-title">Settings</h2>
+    <h3 class="settings-section">Transcripts</h3>
     <div class="form-group toggle-group">
-      <label for="timestamps-toggle">Include timestamps in output</label>
+      <label for="timestamps-toggle">Include timestamps</label>
       <label class="toggle">
         <input type="checkbox" id="timestamps-toggle" />
         <span class="toggle-slider"></span>
@@ -1019,28 +1255,15 @@
       </label>
     </div>
     <div class="form-group toggle-group">
-      <label for="translate-toggle">Translate to English (Whisper)</label>
-      <label class="toggle">
-        <input type="checkbox" id="translate-toggle" />
-        <span class="toggle-slider"></span>
-      </label>
-    </div>
-    <div class="form-group toggle-group">
-      <label for="update-check-toggle">Check for updates on launch</label>
-      <label class="toggle">
-        <input type="checkbox" id="update-check-toggle" />
-        <span class="toggle-slider"></span>
-      </label>
-    </div>
-    <div class="form-group toggle-group">
-      <label for="keep-history-toggle">Keep recent transcripts</label>
+      <label for="keep-history-toggle">Keep recent transcripts on this Mac</label>
       <label class="toggle">
         <input type="checkbox" id="keep-history-toggle" />
         <span class="toggle-slider"></span>
       </label>
     </div>
+    <h3 class="settings-section">Summaries</h3>
     <div class="form-group">
-      <label for="api-key-input">Anthropic API key (for summaries)</label>
+      <label for="api-key-input">Anthropic API key</label>
       <div class="key-row">
         <input type="password" id="api-key-input" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" />
         <span id="api-key-saved" hidden>Key saved</span>
@@ -1057,8 +1280,16 @@
         <span class="toggle-slider"></span>
       </label>
     </div>
+    <h3 class="settings-section">App</h3>
+    <div class="form-group toggle-group">
+      <label for="update-check-toggle">Check for updates on launch</label>
+      <label class="toggle">
+        <input type="checkbox" id="update-check-toggle" />
+        <span class="toggle-slider"></span>
+      </label>
+    </div>
     <div class="settings-note">
-      Models are downloaded on first use and cached locally. Choose the model, language and any spelling hints next to the Transcribe button. Recent transcripts stay on this Mac.
+      Models are downloaded the first time you use them and kept on this Mac.
     </div>
     <div class="settings-footer">
       <button class="btn-ghost" id="settings-cancel">Cancel</button>

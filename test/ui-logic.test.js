@@ -190,3 +190,16 @@ test('podcastLinkKind: everything else is null', () => {
   for (const u of ['https://www.youtube.com/watch?v=x', 'https://example.com/a.mp3',
     'https://open.spotify.com/track/4ZDqaBObIEQr68g4oXT15u', 'not a url', '']) assert.equal(k(u), null);
 });
+
+test('countWords counts words and ignores timestamps', () => {
+  assert.equal(UiLogic.countWords(''), 0);
+  assert.equal(UiLogic.countWords('Hello, world. It’s 2026 — well-known!'), 5);
+  assert.equal(UiLogic.countWords('[00:00:00.000 --> 00:00:02.000]   Welcome back.\n[00:00:02.000 --> 00:00:04.500]   Hi'), 3);
+});
+
+test('statsLabel shows words and, when known, the audio length', () => {
+  assert.equal(UiLogic.statsLabel(0, 30), '');
+  assert.equal(UiLogic.statsLabel(1), '1 word');
+  assert.equal(UiLogic.statsLabel(1204, 725), '1,204 words · 12:05');
+  assert.equal(UiLogic.statsLabel(9000, 3725), '9,000 words · 1:02:05');
+});

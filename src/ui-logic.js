@@ -166,7 +166,35 @@ function podcastLinkKind(url) {
   return null;
 }
 
-const UiLogic = { shortcutAction, isCancelledError, errorMessage, progressText, canLoadMedia, relativeTime,
+// Timestamp prefixes ("[00:00:01.000 --> 00:00:04.000]") aren't words.
+const TIMESTAMP_RE = /\[[^\]]*-->[^\]]*\]/g;
+
+/**
+ * Words in a transcript, ignoring timestamps.
+ * @param {string} text
+ */
+function countWords(text) {
+  const m = text.replace(TIMESTAMP_RE, ' ').match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu);
+  return m ? m.length : 0;
+}
+
+/**
+ * "1 word", "1,204 words", with the audio length when known:
+ * "1,204 words · 12:05".
+ * @param {number} words
+ * @param {number} [durationSec]
+ */
+function statsLabel(words, durationSec = 0) {
+  if (!words) return '';
+  const w = `${words.toLocaleString('en-US')} ${words === 1 ? 'word' : 'words'}`;
+  if (!durationSec || durationSec < 1) return w;
+  const s = Math.round(durationSec);
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = s % 60;
+  const time = h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
+  return `${w} · ${time}`;
+}
+
+const UiLogic = { countWords, statsLabel, shortcutAction, isCancelledError, errorMessage, progressText, canLoadMedia, relativeTime,
   summaryView, shouldAutoSummarize, hasSpokenText, formatTopicTime, podcastLinkKind };
 if (typeof module !== 'undefined') module.exports = UiLogic;
 else globalThis.UiLogic = UiLogic;

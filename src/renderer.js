@@ -10,7 +10,13 @@ const inputRow          = document.getElementById('input-row');
 const titleText         = document.getElementById('title-text');
 const inlineError       = document.getElementById('inline-error');
 const transcribeLabel   = document.getElementById('transcribe-label');
-const transcribeFill    = document.getElementById('transcribe-fill');
+const progressTrack     = document.getElementById('progress-track');
+const progressBar       = document.getElementById('progress-bar');
+const livePlaceholder   = document.getElementById('live-placeholder');
+const liveText          = document.getElementById('live-text');
+const waveformWrap      = document.getElementById('waveform-wrap');
+const waveformDone      = document.getElementById('waveform-done');
+const trimReset         = /** @type {HTMLButtonElement} */ (document.getElementById('trim-reset'));
 const cancelBtn         = /** @type {HTMLButtonElement} */ (document.getElementById('cancel-btn'));
 const exportBtn         = document.getElementById('export-btn');
 const exportMenu        = document.getElementById('export-menu');
@@ -42,7 +48,7 @@ const settingsOverlay   = document.getElementById('settings-overlay');
 const modelSelect       = /** @type {HTMLSelectElement} */ (document.getElementById('model-select'));
 const languageSelect    = /** @type {HTMLSelectElement} */ (document.getElementById('language-select'));
 const timestampsToggle  = /** @type {HTMLInputElement} */ (document.getElementById('timestamps-toggle'));
-const translateToggle   = /** @type {HTMLInputElement} */ (document.getElementById('translate-toggle'));
+const translateChip     = document.getElementById('translate-chip');
 const settingsSave      = document.getElementById('settings-save');
 const settingsCancel    = document.getElementById('settings-cancel');
 const gearBtn           = document.getElementById('gear-btn');
@@ -240,7 +246,7 @@ function setDropzoneFile(displayName, meta) {
   currentDisplayName = displayName;
   dropzone.classList.add('has-file');
   dropzoneContent.innerHTML = `
-    <svg class="mic-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <svg class="drop-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
       <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
     </svg>
     <div class="file-info">
@@ -548,13 +554,31 @@ function updateHandles() {
   waveformSelection.style.right = `${100 - endPct}%`;
   trimStartLabel.textContent    = formatTime(trimStart);
   trimEndLabel.textContent      = formatTime(trimEnd);
-  trimDurationLabel.textContent = `${formatTime(trimEnd - trimStart)} selected`;
+  const trimmed = isTrimmed();
+  waveformWrap.classList.toggle('trimmed', trimmed);
+  trimDurationLabel.classList.toggle('is-hint', !trimmed);
+  trimReset.hidden = !trimmed;
+  trimDurationLabel.textContent = trimmed
+    ? `${formatTime(trimEnd - trimStart)} selected`
+    : 'Drag the handles to transcribe just part';
   drawWaveform();
 }
+
+// Same tolerance startTranscription uses to decide whether to send a trim.
+function isTrimmed() {
+  return !!waveformPeaks && (trimStart > 0.05 || trimEnd < mediaDuration - 0.05);
+}
+
+trimReset.addEventListener('click', () => {
+  trimStart = 0;
+  trimEnd = mediaDuration;
+  updateHandles();
+});
 
 function setupHandleDrag(handle, which) {
   handle.addEventListener('mousedown', (e) => {
     e.preventDefault();
+    handle.classList.add('dragging');
     const onMove = (ev) => {
       const rect = waveformCanvas.getBoundingClientRect();
       const pct  = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
@@ -565,6 +589,7 @@ function setupHandleDrag(handle, which) {
       scrubPreview(which === 'start' ? trimStart : trimEnd);
     };
     const onUp = () => {
+      handle.classList.remove('dragging');
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       stopScrubPreview();
@@ -644,6 +669,7 @@ async function startTranscription() {
   clearError();
   btnTranslate.style.display = 'none';
   clearSummary();
+  resetLive();
   setState('transcribing');
   const generation = mediaGeneration;
   setButtonProgress('transcribe', 0);
@@ -651,11 +677,13 @@ async function startTranscription() {
   try {
     // ⌘↩ can fire while the hint field still has focus, before its change event.
     await saveHint();
-    const hasTrim = waveformPeaks && (trimStart > 0.05 || trimEnd < mediaDuration - 0.05);
+    const englishOut = translateChip.getAttribute('aria-pressed') === 'true' || languageSelect.value === 'en';
+    const hasTrim = isTrimmed();
     const text = await api.transcribe(currentFilePath, hasTrim ? trimStart : null, hasTrim ? trimEnd : null, currentDisplayName);
     transcriptEl.value = text;
     updateCharCount();
-    btnTranslate.style.display = '';
+    // Offer translating afterwards only when the text may not be English.
+    btnTranslate.style.display = englishOut ? 'none' : '';
     setState('transcribed');
     currentHistoryId = await api.addHistory({
       name: currentDisplayName || currentFileName,
@@ -701,20 +729,74 @@ async function translateTranscript() {
 }
 
 // ── Progress ──────────────────────────────────────────────────────────────────
-// While transcribing, the Transcribe button itself is the progress bar.
+// The button says what's happening; a slim bar above the live panel shows how
+// far along it is (sliding while audio is still being prepared).
 /** @param {'download'|'transcribe'} phase @param {number} pct */
 function setButtonProgress(phase, pct) {
   if (appState !== 'transcribing' || cancelling) return;
   const isStream = /^https?:\/\//i.test(currentFilePath || '');
-  transcribeFill.style.width = `${pct}%`;
+  const preparing = phase === 'transcribe' && pct < 5;
+  progressTrack.classList.toggle('indeterminate', preparing);
+  progressBar.style.width = preparing ? '' : `${pct}%`;
+  progressTrack.setAttribute('aria-valuenow', String(pct));
   transcribeLabel.textContent = UiLogic.progressText(phase, pct, isStream);
 }
 
 function resetTranscribeButton() {
   cancelling = false;
   cancelBtn.disabled = false;
-  transcribeFill.style.width = '0%';
+  progressTrack.classList.remove('indeterminate');
+  progressBar.style.width = '0%';
+  progressTrack.removeAttribute('aria-valuenow');
   transcribeLabel.innerHTML = TRANSCRIBE_LABEL_HTML;
+  resetLive();
+}
+
+// ── Live transcript ───────────────────────────────────────────────────────────
+// Segments arrive in batches as whisper finishes each ~30 s window. They're a
+// preview only: the finished transcript (with filler removal and paragraphs)
+// replaces them when the run ends.
+let liveParagraph = null;
+let liveCursor = null;
+
+function resetLive() {
+  liveText.replaceChildren();
+  liveText.hidden = true;
+  livePlaceholder.hidden = false;
+  liveParagraph = null;
+  waveformDone.classList.remove('active');
+  waveformDone.style.width = '0';
+}
+
+/** @param {{start: number, end: number, text: string}} seg */
+function addLiveSegment(seg) {
+  if (appState !== 'transcribing' || cancelling) return;
+  if (!liveParagraph) {
+    liveParagraph = document.createElement('p');
+    liveCursor = document.createElement('span');
+    liveCursor.className = 'live-cursor';
+    liveParagraph.append(liveCursor);
+    liveText.append(liveParagraph);
+    liveText.hidden = false;
+    livePlaceholder.hidden = true;
+  }
+  // Follow along only if the reader hasn't scrolled up.
+  const atBottom = liveText.scrollHeight - liveText.scrollTop - liveText.clientHeight < 40;
+  const span = document.createElement('span');
+  span.className = 'seg';
+  span.textContent = (liveParagraph.childElementCount > 1 ? ' ' : '') + seg.text;
+  liveParagraph.insertBefore(span, liveCursor);
+  if (atBottom) liveText.scrollTop = liveText.scrollHeight;
+
+  // Sweep the waveform up to where whisper has got (times are relative to
+  // the trimmed audio).
+  if (waveformPeaks && mediaDuration) {
+    const startPct = (trimStart / mediaDuration) * 100;
+    const endPct = (Math.min(trimEnd, trimStart + seg.end) / mediaDuration) * 100;
+    waveformDone.style.left = `${startPct}%`;
+    waveformDone.style.width = `${Math.max(0, endPct - startPct)}%`;
+    waveformDone.classList.add('active');
+  }
 }
 
 // ── Export ────────────────────────────────────────────────────────────────────
@@ -821,16 +903,21 @@ async function refreshRecents() {
   recentsEl.hidden = items.length === 0;
 }
 
-function renderRecentRow({ id, name, createdAt, chars }) {
+const RECENT_ICON_FILE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+const RECENT_ICON_LINK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
+
+function renderRecentRow({ id, name, createdAt, words, source }) {
   const li = document.createElement('li');
+  const icon = /^https?:\/\//i.test(source || '') ? RECENT_ICON_LINK : RECENT_ICON_FILE;
   li.innerHTML = `
-    <button class="recent-open"><span class="recent-name"></span><span class="recent-meta"></span></button>
+    <button class="recent-open"><span class="recent-icon">${icon}</span><span class="recent-name"></span><span class="recent-meta"></span></button>
     <button class="icon-btn recent-remove" aria-label="Remove from recents" title="Remove from recents">
       <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>`;
   li.querySelector('.recent-name').textContent = name;
   li.querySelector('.recent-meta').textContent =
-    `${UiLogic.relativeTime(createdAt)} · ${chars.toLocaleString()} chars`;
+    [UiLogic.relativeTime(createdAt), UiLogic.statsLabel(words)].filter(Boolean).join(' · ');
+  li.querySelector('.recent-name').setAttribute('title', name);
   li.querySelector('.recent-open').addEventListener('click', () => openRecent(id));
   li.querySelector('.recent-remove').addEventListener('click', async () => {
     await api.removeHistory(id);
@@ -861,9 +948,11 @@ async function openRecent(id) {
   setState('transcribed');
 }
 
+// "1,204 words · 12:05": the audio length is what was transcribed (the
+// trim selection), and is unknown for a reopened recent.
 function updateCharCount() {
-  const len = transcriptEl.value.length;
-  charCount.textContent = len > 0 ? `${len.toLocaleString()} chars` : '';
+  const duration = waveformPeaks ? trimEnd - trimStart : 0;
+  charCount.textContent = UiLogic.statsLabel(UiLogic.countWords(transcriptEl.value), duration);
 }
 
 // ── Summary ───────────────────────────────────────────────────────────────────
@@ -1011,7 +1100,6 @@ apiKeyRemoveBtn.addEventListener('click', async () => {
 async function openSettings() {
   const settings = await api.getSettings();
   timestampsToggle.checked = !!settings.timestamps;
-  translateToggle.checked  = !!settings.translate;
   updateCheckToggle.checked = settings.checkUpdates;
   keepHistoryToggle.checked = settings.keepHistory;
   fillersToggle.checked     = settings.removeFillers;
@@ -1035,7 +1123,6 @@ settingsOverlay.addEventListener('click', (e) => {
 settingsSave.addEventListener('click', async () => {
   await api.setSettings({
     timestamps: timestampsToggle.checked,
-    translate:  translateToggle.checked,
     checkUpdates: updateCheckToggle.checked,
     keepHistory:  keepHistoryToggle.checked,
     removeFillers: fillersToggle.checked,
@@ -1051,6 +1138,7 @@ settingsSave.addEventListener('click', async () => {
 // Model and language are per-run pickers; each change is saved as the default.
 api.getSettings().then((settings) => {
   modelSelect.value    = settings.model    || 'base';
+  setTranslateChip(!!settings.translate);
   languageSelect.value = settings.language || 'auto';
   hintInput.value      = settings.prompt   || '';
   savedHint            = hintInput.value;
@@ -1069,6 +1157,15 @@ async function saveHint() {
   await api.setSettings({ prompt: value });
 }
 hintInput.addEventListener('change', saveHint);
+// Whisper's own translation, chosen per run next to the language.
+function setTranslateChip(on) {
+  translateChip.setAttribute('aria-pressed', String(on));
+}
+translateChip.addEventListener('click', () => {
+  const on = translateChip.getAttribute('aria-pressed') !== 'true';
+  setTranslateChip(on);
+  api.setSettings({ translate: on });
+});
 modelSelect.addEventListener('change', () => api.setSettings({ model: modelSelect.value }));
 languageSelect.addEventListener('change', () => api.setSettings({ language: languageSelect.value }));
 
@@ -1093,6 +1190,7 @@ document.addEventListener('keydown', (e) => {
 api.onFileSelected((filePath) => handleFile(filePath));
 api.onOpenSettings(() => openSettings());
 api.onTranscriptionProgress((pct) => setButtonProgress('transcribe', pct));
+api.onTranscriptionSegment(addLiveSegment);
 api.onModelDownloadProgress((pct) => setButtonProgress('download', pct));
 
 // Main checks GitHub at launch; the app can't install updates itself (it

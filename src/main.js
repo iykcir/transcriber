@@ -287,6 +287,7 @@ ipcMain.handle('transcribe', async (_, filePath, startSec, endSec, displayName) 
       progress('transcription-progress'),
       progress('model-download-progress'),
       startSec ?? null, endSec ?? null, prompt, removeFillers,
+      (seg) => mainWindow?.webContents.send('transcription-segment', seg),
     );
     finishJob('done', displayName);
     return text;
