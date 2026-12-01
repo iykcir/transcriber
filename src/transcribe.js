@@ -151,8 +151,8 @@ function downloadFile(urlStr, destPath) {
 // Ensures a working yt-dlp binary is available and reasonably current,
 // downloading (or re-downloading a newer release) as needed. Best-effort:
 // if GitHub can't be reached (e.g. offline on first run), falls back to a
-// system-installed yt-dlp, and ultimately to null so the caller can fall
-// back to ytdl-core.
+// system-installed yt-dlp, and ultimately to null so the caller can report
+// that YouTube links can't be loaded.
 async function ensureYtdlp() {
   const binPath = getYtdlpPath();
   const meta = readYtdlpMeta();
@@ -218,7 +218,7 @@ function clearYtCache() {
   ytCache = null;
 }
 
-// Try yt-dlp first (reliable), fall back to ytdl-core (best-effort).
+// Download with yt-dlp (fetched and kept current by ensureYtdlp).
 // startSec/endSec optionally trim the result.
 async function downloadYouTube(url, outPath, startSec, endSec, signal) {
   const ytdlpPath = await ensureYtdlp();
@@ -250,40 +250,9 @@ async function downloadYouTube(url, outPath, startSec, endSec, signal) {
     });
   }
 
-  // yt-dlp not found — fall back to ytdl-core
-  const ytdl = require('@distube/ytdl-core');
-  return new Promise((resolve, reject) => {
-    let ytStream;
-    try {
-      ytStream = ytdl(url, { quality: 'highestaudio', filter: 'audioonly' });
-    } catch (e) {
-      return reject(new Error(
-        `Could not load YouTube URL.\nFor reliable YouTube support, install yt-dlp: brew install yt-dlp`,
-        { cause: e }
-      ));
-    }
-
-    const args = ['-nostats', '-loglevel', 'error', '-y', '-i', 'pipe:0'];
-    if (startSec != null) args.push('-ss', String(startSec));
-    if (endSec != null) args.push('-t', String(endSec - (startSec || 0)));
-    args.push('-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', outPath);
-    const ffmpeg = spawn(getFfmpegPath(), args, { env: process.env, signal });
-    signal?.addEventListener('abort', () => ytStream.destroy(), { once: true });
-
-    ytStream.on('error', (e) => {
-      ffmpeg.kill();
-      reject(new Error(
-        `YouTube download failed: ${e.message}\n\nFor reliable YouTube support, install yt-dlp: brew install yt-dlp`
-      ));
-    });
-    ffmpeg.on('error', (e) => reject(new Error(`ffmpeg error: ${e.message}`)));
-    ffmpeg.on('close', (code) => {
-      if (code === 0) resolve(outPath);
-      else reject(new Error('ffmpeg conversion failed during YouTube download.'));
-    });
-
-    ytStream.pipe(ffmpeg.stdin);
-  });
+  throw new Error(
+    "Couldn't get the YouTube downloader (yt-dlp). Check your internet connection and try again."
+  );
 }
 
 // Convert any local file or URL to 16 kHz mono WAV required by whisper-cli.
