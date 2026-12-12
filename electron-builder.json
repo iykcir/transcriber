@@ -6,6 +6,7 @@
   },
   "mac": {
     "category": "public.app-category.productivity",
+    "identity": "-",
     "icon": "assets/icon.icns",
     "hardenedRuntime": true,
     "gatekeeperAssess": false,
