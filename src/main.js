@@ -178,7 +178,7 @@ function showAbout() {
 }
 
 // IPC handlers
-ipcMain.handle('get-settings', () => {
+ipcMain.handle('get-settings', async () => {
   const config = readConfig();
   return {
     language:   config.language   || 'auto',
@@ -191,7 +191,7 @@ ipcMain.handle('get-settings', () => {
     removeFillers: config.removeFillers !== false,
     autoSummarize: config.autoSummarize === true,
     autoSummarizeKind: summaryKind(config.autoSummarizeKind),
-    hasApiKey: apiKey.has(),
+    hasApiKey: await apiKey.has(),
   };
 });
 
@@ -206,9 +206,9 @@ ipcMain.handle('set-settings', (_, settings) => {
 
 // The API key goes in but never comes back out: the renderer only learns
 // whether one is saved (hasApiKey in get-settings).
-ipcMain.handle('set-api-key', (_, key) => {
+ipcMain.handle('set-api-key', async (_, key) => {
   try {
-    apiKey.save(key);
+    await apiKey.save(key);
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err.message };
@@ -230,7 +230,7 @@ function summaryKind(kind) {
 let summaryController = null;
 ipcMain.handle('summarize', async (_, text, kind) => {
   const { summarizeTranscript, summaryErrorMessage } = require('./summarize');
-  const key = apiKey.get();
+  const key = await apiKey.get();
   if (!key) throw new Error('Add your Anthropic API key in Settings.');
   summaryController?.abort();
   const controller = new AbortController();

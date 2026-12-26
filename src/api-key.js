@@ -8,22 +8,28 @@
  *   readConfig: () => Record<string, any>,
  *   writeConfig: (data: Record<string, any>) => void,
  *   safeStorage: {
- *     isEncryptionAvailable: () => boolean,
- *     encryptString: (s: string) => Buffer,
- *     decryptString: (b: Buffer) => string,
+ *     isAsyncEncryptionAvailable: () => Promise<boolean>,
+ *     encryptStringAsync: (s: string) => Promise<Buffer>,
+ *     decryptStringAsync: (b: Buffer) => Promise<{ result: string, shouldReEncrypt: boolean }>,
  *   },
  * }} deps
  */
 function createKeyStore({ readConfig, writeConfig, safeStorage }) {
+  /** @param {string} plain */
+  async function store(plain) {
+    const enc = await safeStorage.encryptStringAsync(plain);
+    writeConfig({ anthropicKeyEnc: enc.toString('base64') });
+  }
+
   return {
     /** @param {string} key */
-    save(key) {
+    async save(key) {
       const trimmed = String(key ?? '').trim();
       if (!trimmed) throw new Error('Enter an API key.');
-      if (!safeStorage.isEncryptionAvailable()) {
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) {
         throw new Error('Secure storage is not available on this Mac.');
       }
-      writeConfig({ anthropicKeyEnc: safeStorage.encryptString(trimmed).toString('base64') });
+      await store(trimmed);
     },
 
     remove() {
@@ -31,21 +37,29 @@ function createKeyStore({ readConfig, writeConfig, safeStorage }) {
       writeConfig({ anthropicKeyEnc: undefined });
     },
 
-    /** @returns {string | null} */
-    get() {
+    /** @returns {Promise<string | null>} */
+    async get() {
       const enc = readConfig().anthropicKeyEnc;
       if (typeof enc !== 'string' || !enc) return null;
+      let decrypted;
       try {
-        return safeStorage.decryptString(Buffer.from(enc, 'base64')) || null;
+        decrypted = await safeStorage.decryptStringAsync(Buffer.from(enc, 'base64'));
       } catch {
         return null;
       }
+      const key = decrypted.result || null;
+      // The Keychain key was rotated: store the key again under the new one.
+      // Failing to do so is harmless, since the old copy still decrypts.
+      if (key && decrypted.shouldReEncrypt) {
+        try { await store(key); } catch { /* keep the old copy */ }
+      }
+      return key;
     },
 
     // A key that can't be decrypted (Keychain reset, new Mac) counts as no
     // key, so Settings offers to add one instead of claiming it's saved.
-    has() {
-      return this.get() !== null;
+    async has() {
+      return (await this.get()) !== null;
     },
   };
 }
