@@ -6,6 +6,7 @@
   },
   "mac": {
     "category": "public.app-category.productivity",
+    "minimumSystemVersion": "13.3",
     "identity": "-",
     "icon": "assets/icon.icns",
     "hardenedRuntime": true,
