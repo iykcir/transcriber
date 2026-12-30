@@ -1095,6 +1095,29 @@ private func settle() async {
         #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
     }
 
+    /// Stop while the first microphone prompt is up: the recorder has nothing (its `end()`
+    /// returns nil), so it's back to empty with no error, and the later grant loads nothing.
+    @Test func stopDuringThePermissionPromptLoadsNothing() async throws {
+        let rig = Rig()
+        let gate = Gate()
+        rig.configureRecorder = { $0.beginGate = gate; $0.endReturnsNil = true }
+        let start = Task { await rig.model.startRecording(.microphone) }
+        await until("began") { rig.recorders.first?.began == 1 }
+        let recorder = try #require(rig.recorders.first)
+        await rig.model.stopRecording()
+        #expect(recorder.ended == 1)
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.errorMessage == nil)
+        #expect(rig.model.media == nil)
+        await gate.open() // the prompt is answered
+        await start.value
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.errorMessage == nil)
+        #expect(rig.model.media == nil)
+        #expect(recorder.discarded == 1)
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+    }
+
     @Test func aStaleStopAfterTheWindowClosedIsIgnored() async throws {
         let rig = Rig()
         let gate = Gate()

@@ -12,7 +12,8 @@ final class MicRecorder: NSObject {
     var onInterrupted: ((Error) -> Void)?
     private var recorder: AVAudioRecorder?
     private let authorizer: MicAuthorizing
-    /// Set by cancel, so a begin still waiting on the permission prompt gives up.
+    /// Set by cancel (or a stop before recording began), so a begin still waiting on the
+    /// permission prompt gives up.
     private var cancelled = false
     /// The encoder reported an error: the file may be unusable.
     private var encodeFailed = false
@@ -95,8 +96,15 @@ extension MicRecorder: AudioRecording {
         try start()
     }
 
-    /// The file, or nil when an encoder error left nothing readable.
+    /// The file, or nil when an encoder error left nothing readable or recording never began.
     func end() async throws -> URL? {
+        // Stopped while `begin()` still waits on the permission prompt: nothing was recorded,
+        // and a later grant must not start the microphone.
+        guard recorder != nil else {
+            cancelled = true
+            try? FileManager.default.removeItem(at: fileURL)
+            return nil
+        }
         let url = stop()
         if Self.accessDenied {
             try? FileManager.default.removeItem(at: url)
