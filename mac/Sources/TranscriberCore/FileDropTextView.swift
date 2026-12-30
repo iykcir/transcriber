@@ -14,10 +14,23 @@ public final class FileDropTextView: NSTextView {
     /// Called with the dropped file. The owner loads it (and shows the busy toast if it can't).
     public var onFileDrop: ((URL) -> Void)?
 
+    /// Called with the new text after every change to the characters made in the view: typing,
+    /// paste, drop, and also undo and redo, which change the storage without `didChangeText`
+    /// (so `textDidChange` misses them). Not called for `replaceText`. Setting it makes the
+    /// view its text storage's delegate.
+    public var onTextEdited: ((String) -> Void)? {
+        didSet { textStorage?.delegate = onTextEdited == nil ? nil : self }
+    }
+
+    /// True while `replaceText` sets the text, so that change isn't reported as an edit.
+    private var replacing = false
+
     /// Sets the text from outside (a reopened recent, a translation) and forgets the typing
     /// before it. `string =` registers no undo of its own and leaves the old typing undoable,
     /// and replaying it against the new text throws or silently corrupts it.
     public func replaceText(_ text: String) {
+        replacing = true
+        defer { replacing = false }
         string = text
         breakUndoCoalescing()
         undoManager?.removeAllActions()
@@ -45,6 +58,14 @@ public final class FileDropTextView: NSTextView {
         guard let url = droppedFile(sender) else { return super.performDragOperation(sender) }
         onFileDrop?(url)
         return true
+    }
+}
+
+extension FileDropTextView: @MainActor NSTextStorageDelegate {
+    public func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
+                            range editedRange: NSRange, changeInLength delta: Int) {
+        guard editedMask.contains(.editedCharacters), !replacing else { return }
+        onTextEdited?(textStorage.string)
     }
 }
 

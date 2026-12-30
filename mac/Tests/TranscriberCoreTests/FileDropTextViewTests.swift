@@ -115,3 +115,79 @@ private final class FakeDrag: NSObject, NSDraggingInfo {
         #expect(tv.string == "B")
     }
 }
+
+/// The transcript editor reports every change to its text, including undo and redo (which
+/// never call `didChangeText`), but not a `replaceText` from the model.
+@MainActor
+@Suite struct TranscriptEditReportingTests {
+    private func editor() -> (NSWindow, FileDropTextView, () -> [String]) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let tv = FileDropTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        tv.isEditable = true
+        tv.allowsUndo = true
+        window.contentView?.addSubview(tv)
+        _ = window.makeFirstResponder(tv)
+        tv.undoManager?.groupsByEvent = false
+        var edits: [String] = []
+        tv.onTextEdited = { edits.append($0) }
+        return (window, tv, { edits })
+    }
+
+    private func type(_ text: String, into tv: FileDropTextView) {
+        tv.undoManager?.beginUndoGrouping()
+        tv.insertText(text, replacementRange: tv.selectedRange())
+        tv.undoManager?.endUndoGrouping()
+    }
+
+    /// The premise: undo changes the text without `textDidChange`, so a delegate that syncs
+    /// there goes stale.
+    @Test func undoDoesNotPostTextDidChange() {
+        final class Counter: NSObject, NSTextViewDelegate {
+            var count = 0
+            func textDidChange(_ notification: Notification) { count += 1 }
+        }
+        let (_, tv, _) = editor()
+        let counter = Counter()
+        tv.delegate = counter
+        type("Hello", into: tv)
+        let afterTyping = counter.count
+        tv.undoManager?.undo()
+        #expect(tv.string == "")
+        #expect(counter.count == afterTyping)
+    }
+
+    @Test func typingReportsEachChangeOnce() {
+        let (_, tv, edits) = editor()
+        type("Hello", into: tv)
+        #expect(edits() == ["Hello"])
+    }
+
+    @Test func undoAndRedoReportTheRestoredText() {
+        let (_, tv, edits) = editor()
+        tv.replaceText("Base")
+        tv.setSelectedRange(NSRange(location: 4, length: 0))
+        type(" edit", into: tv)
+        #expect(edits() == ["Base edit"])
+        tv.undoManager?.undo()
+        #expect(tv.string == "Base")
+        #expect(edits().last == "Base")
+        tv.undoManager?.redo()
+        #expect(tv.string == "Base edit")
+        #expect(edits().last == "Base edit")
+    }
+
+    @Test func replacingTheTextIsNotReported() {
+        let (_, tv, edits) = editor()
+        tv.replaceText("From the model")
+        #expect(tv.string == "From the model")
+        #expect(edits().isEmpty)
+    }
+
+    @Test func attributeChangesAreNotReported() {
+        let (_, tv, edits) = editor()
+        tv.replaceText("Some text")
+        tv.textStorage?.addAttribute(.foregroundColor, value: NSColor.red, range: NSRange(location: 0, length: 4))
+        #expect(edits().isEmpty)
+    }
+}

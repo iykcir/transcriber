@@ -45,7 +45,6 @@ private struct TranscriptEditor: NSViewRepresentable {
         let textView = FileDropTextView(frame: NSRect(origin: .zero, size: contentSize))
         textView.minSize = NSSize(width: 0, height: contentSize.height)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.delegate = context.coordinator
         textView.isRichText = false
         textView.allowsUndo = true
         textView.font = .preferredFont(forTextStyle: .body)
@@ -58,6 +57,10 @@ private struct TranscriptEditor: NSViewRepresentable {
         textView.textContainer?.containerSize = NSSize(width: contentSize.width, height: CGFloat.greatestFiniteMagnitude)
         textView.setAccessibilityLabel("Transcript")
         textView.string = text
+        // Edits are reported from the text storage, so undo and redo (which skip
+        // `textDidChange`) reach the model too; `replaceText` from the model isn't echoed back.
+        // Set after the initial text, so that isn't reported as an edit either.
+        textView.onTextEdited = { [coordinator = context.coordinator] text in coordinator.parent.text = text }
         scroll.documentView = textView
         return scroll
     }
@@ -72,12 +75,8 @@ private struct TranscriptEditor: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSTextViewDelegate {
+    final class Coordinator {
         var parent: TranscriptEditor
         init(_ parent: TranscriptEditor) { self.parent = parent }
-        func textDidChange(_ notification: Notification) {
-            guard let textView = notification.object as? NSTextView else { return }
-            parent.text = textView.string
-        }
     }
 }
