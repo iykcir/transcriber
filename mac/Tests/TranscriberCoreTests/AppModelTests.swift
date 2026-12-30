@@ -915,6 +915,32 @@ private func settle() async {
         #expect(rig.history.list().first?.name == "My Video")
     }
 
+    @Test func titleArrivingDuringTheRunNamesTheHistoryEntry() async throws {
+        let rig = Rig()
+        let titleGate = Gate()
+        let runGate = Gate()
+        rig.fetchHandler.set({ req in
+            await titleGate.wait()
+            return (Data(#"{"title":"My Video","author_name":"Chan"}"#.utf8), httpResponse(req.url!, status: 200))
+        })
+        rig.engine.transcribeHandler.set({ _, _ in
+            await runGate.wait()
+            return "hello world"
+        })
+        let load = Task { await rig.model.loadLink(Self.youTube) }
+        await until("loaded") { rig.model.state == .loaded }
+        let run = Task { await rig.model.transcribe() }
+        await until("transcribing") { rig.model.state == .transcribing }
+        await titleGate.open()
+        await until("title") { rig.model.media?.name == "My Video" }
+        await runGate.open()
+        await run.value
+        await load.value
+        #expect(rig.history.list().first?.name == "My Video")
+        #expect(rig.history.list().first?.fileName == "My Video")
+        #expect(rig.finished.first?.1 == "My Video")
+    }
+
     @Test func youTubeTitleFailureKeepsLink() async throws {
         let rig = Rig()
         rig.fetchHandler.set({ req in (Data("nope".utf8), httpResponse(req.url!, status: 404)) })

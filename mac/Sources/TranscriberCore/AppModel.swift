@@ -296,17 +296,19 @@ public final class AppModel {
             if state == .transcribing { state = self.media == nil ? .empty : .loaded }
             return
         }
+        // The name and file name as they are now: a YouTube title may have arrived mid-run.
+        let current = self.media ?? media
         switch result {
         case .success(let text):
-            await finishTranscription(text, media: media, generation: generation)
+            await finishTranscription(text, media: current, generation: generation)
         case .failure(let error):
             state = .loaded
             // A user cancel isn't an error: just return to the loaded file.
             if wasCancelled || error is CancellationError {
-                onJobFinished?(.cancelled, media.name)
+                onJobFinished?(.cancelled, current.name)
             } else {
                 errorMessage = describe(error, fallback: "Transcription failed.")
-                onJobFinished?(.failed, media.name)
+                onJobFinished?(.failed, current.name)
             }
         }
     }

@@ -21,16 +21,12 @@ struct TranscriberApp: App {
 }
 
 /// The main window's chrome: hidden title, translucent background, the update button.
-/// The content itself comes in Task 18.
 private struct MainWindow: View {
     let model: AppModel
     let shell: AppShell
 
     var body: some View {
-        Text("Transcriber")
-            .font(.title2)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ContentView(model: model)
             .frame(minWidth: 700, minHeight: 550)
             .toolbar {
                 if let update = shell.update {
