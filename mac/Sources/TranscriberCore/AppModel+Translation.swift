@@ -5,8 +5,9 @@ import Foundation
 // in src/renderer.js; the translator is Apple's on-device one instead of Google.
 
 extension AppModel {
-    /// Translates the transcript paragraph by paragraph, then replaces it and saves it to the
-    /// history entry. Summaries are kept. Ignored while a translation or summary runs.
+    /// Translates the transcript paragraph by paragraph from the language detected over the
+    /// whole text, then replaces it and saves it to the history entry. Summaries are kept.
+    /// English text is kept as it is. Ignored while a translation or summary runs.
     public func translateTranscript() async {
         guard state == .transcribed, !translating, summaryRunning == nil, let translator else { return }
         // A pending edit is saved first, so it is what gets translated and can't land later.
@@ -15,12 +16,20 @@ extension AppModel {
         let pieces = text.paragraphs
         guard !pieces.isEmpty else { return }
         errorMessage = nil
+        // Already English: Electron's Google call returned it unchanged, and Apple's
+        // translator refuses English to English, so there is nothing to run.
+        let source = dominantLanguage(of: pieces.joined(separator: "\n"))
+        if source == "en" {
+            translateOffered = false
+            showToast(translationCompleteToast)
+            return
+        }
         translateRun += 1
         let run = translateRun
         let generation = mediaGeneration
         let historyID = currentHistoryID
         translating = true
-        let task = Task { try await translator.translate(pieces) }
+        let task = Task { try await translator.translate(pieces, from: source) }
         translateTask = task
         let result = await task.result
         guard run == translateRun else { return } // cancelled, or media changed
@@ -33,10 +42,8 @@ extension AppModel {
                 errorMessage = translationErrorMessage(TranslationFailure.incomplete)
                 return
             }
-            // Through the property, as a reopened recent is: the editor replaces its text
-            // and forgets the typing before it, so undo can't replay it onto the translation.
-            transcript = translatedText
-            translated = true
+            replaceTranscript(translatedText)
+            translateOffered = false
             if let historyID, historyID == currentHistoryID {
                 if history.update(historyID, text: translatedText) {
                     refreshRecents()
@@ -52,6 +59,7 @@ extension AppModel {
 
     /// Stops a translation in flight; its result is dropped (close, new media, quit).
     public func cancelTranslation() {
+        if translating { translator?.cancel() }
         translateRun += 1
         translateTask?.cancel()
         translateTask = nil

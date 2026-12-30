@@ -16,14 +16,13 @@ public struct ToolbarButtons: Equatable, Sendable {
 
 public let summarizeNeedsKeyHelp = "Add your Anthropic API key in Settings to summarize"
 
-/// Translate shows for a finished transcript that may not be English, until it's translated.
+/// Translate shows for a finished transcript while it's offered (AppModel's `translateOffered`).
 /// One job runs at a time: Translate waits for a summary, Summarize for a translation.
-public func toolbarButtons(state: AppState, summary: SummaryView, settings: Settings,
-                           translating: Bool = false, translated: Bool = false,
-                           summarizing: Bool = false) -> ToolbarButtons {
+public func toolbarButtons(state: AppState, summary: SummaryView, translateOffered: Bool,
+                           translating: Bool = false, summarizing: Bool = false) -> ToolbarButtons {
     let commands = CommandAvailability(state: state, settingsOpen: false)
     return ToolbarButtons(
-        showTranslate: state == .transcribed && offersTranslation(settings: settings) && !translated,
+        showTranslate: state == .transcribed && translateOffered,
         translateEnabled: !translating && !summarizing,
         translateLabel: translating ? translatingButtonLabel : translateButtonLabel,
         showSummarize: summary.showSummarizeButton,

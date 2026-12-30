@@ -1560,23 +1560,32 @@ private func settle() async {
 
 // MARK: Translation
 
+private let frenchText = "Bonjour tout le monde, merci d'être venus aujourd'hui.\n\nNous allons parler du budget de l'année prochaine."
+private let englishText = "Hello everyone, thank you for coming today.\n\nWe will talk about the budget for next year."
+
 /// Records each request; the handler can hold on a gate or fail. Like `Gate`, it ignores
 /// cancellation, so a late result really arrives after the model moved on.
 @MainActor
 private final class FakeTranslator: ParagraphTranslating {
     var handler: ([String]) async throws -> [String] = { $0.map { $0.uppercased() } }
     private(set) var calls: [[String]] = []
+    private(set) var sources: [String?] = []
+    private(set) var cancels = 0
 
-    func translate(_ paragraphs: [String]) async throws -> [String] {
+    func translate(_ paragraphs: [String], from source: String?) async throws -> [String] {
         calls.append(paragraphs)
+        sources.append(source)
         return try await handler(paragraphs)
     }
+
+    func cancel() { cancels += 1 }
 }
 
 extension AppModelTests {
-    /// A French setup with a translator attached.
-    private func frenchRig(key: String? = nil) -> (Rig, FakeTranslator) {
+    /// A French setup with a translator attached; whisper returns French text.
+    private func frenchRig(key: String? = nil, text: String = frenchText) -> (Rig, FakeTranslator) {
         let rig = Rig(key: key, settings: { $0.language = "fr" })
+        rig.engine.transcribeHandler.set({ _, _ in text })
         let translator = FakeTranslator()
         rig.model.translator = translator
         return (rig, translator)
@@ -1584,25 +1593,80 @@ extension AppModelTests {
 
     @Test func translateReplacesTheTranscriptSavesItAndKeepsSummaries() async throws {
         let (rig, translator) = frenchRig(key: "sk-test")
-        rig.engine.transcribeHandler.set({ _, _ in "bonjour\n\ntout le monde" })
         await rig.transcribedTalk()
         await rig.model.summarize(.overview)
         let id = try #require(rig.model.currentHistoryID)
         let summary = try #require(rig.model.summaries.overview)
         rig.model.errorMessage = "an old error"
+        #expect(rig.model.toolbar.showTranslate)
 
         await rig.model.translateTranscript()
 
-        #expect(translator.calls == [["bonjour", "tout le monde"]])
-        #expect(rig.model.transcript == "BONJOUR\n\nTOUT LE MONDE")
-        #expect(rig.history.get(id)?.text == "BONJOUR\n\nTOUT LE MONDE")
+        #expect(translator.calls == [["Bonjour tout le monde, merci d'être venus aujourd'hui.",
+                                      "Nous allons parler du budget de l'année prochaine."]])
+        #expect(translator.sources == ["fr"])
+        #expect(rig.model.transcript == frenchText.uppercased())
+        #expect(rig.history.get(id)?.text == frenchText.uppercased())
         #expect(rig.model.summaries.overview == summary)
         #expect(rig.history.get(id)?.summaries.overview == summary)
         #expect(rig.model.toast == "Translation complete")
         #expect(rig.model.errorMessage == nil)
         #expect(!rig.model.translating)
-        #expect(rig.model.translated)
+        #expect(!rig.model.translateOffered)
+        #expect(!rig.model.toolbar.showTranslate)
         #expect(rig.model.state == .transcribed)
+    }
+
+    @Test func englishTextIsKeptWithoutATranslator() async throws {
+        let (rig, translator) = frenchRig(text: englishText)
+        await rig.transcribedTalk()
+        let id = try #require(rig.model.currentHistoryID)
+        rig.model.errorMessage = "an old error"
+        #expect(rig.model.toolbar.showTranslate) // auto/French run: offered
+        await rig.model.translateTranscript()
+        #expect(translator.calls.isEmpty)
+        #expect(rig.model.transcript == englishText)
+        #expect(rig.history.get(id)?.text == englishText)
+        #expect(rig.model.toast == "Translation complete")
+        #expect(rig.model.errorMessage == nil)
+        #expect(!rig.model.translating)
+        #expect(!rig.model.toolbar.showTranslate)
+    }
+
+    @Test func offerFollowsTheSettingsTheRunStartedWith() async {
+        let (rig, _) = frenchRig()
+        await rig.transcribedTalk()
+        rig.model.settings.language = "en" // changed after the run
+        #expect(rig.model.toolbar.showTranslate)
+
+        let english = Rig(settings: { $0.language = "en" })
+        await english.transcribedTalk()
+        english.model.settings.language = "fr"
+        #expect(!english.model.toolbar.showTranslate)
+
+        let whisperTranslated = Rig(settings: { $0.translate = true })
+        await whisperTranslated.transcribedTalk()
+        whisperTranslated.model.settings.translate = false
+        #expect(!whisperTranslated.model.toolbar.showTranslate)
+    }
+
+    @Test func aReopenedRecentIsOfferedWhateverTheSettings() async throws {
+        let rig = Rig(settings: { $0.language = "en"; $0.translate = true })
+        let id = try #require(rig.history.add(name: "Talk", fileName: "talk", source: "/t.mp3", text: frenchText))
+        rig.model.openRecent(id)
+        #expect(rig.model.translateOffered)
+        #expect(rig.model.toolbar.showTranslate)
+    }
+
+    @Test func aWordlessTranscriptIsNotOffered() async throws {
+        let (rig, translator) = frenchRig(text: "[BLANK_AUDIO]")
+        await rig.transcribedTalk()
+        #expect(rig.model.translateOffered)
+        #expect(!rig.model.toolbar.showTranslate)
+        await rig.model.translateTranscript()
+        #expect(translator.calls.isEmpty)
+        #expect(rig.model.transcript == "[BLANK_AUDIO]")
+        #expect(rig.model.toast == nil)
     }
 
     @Test func translatingIsShownWhileItRuns() async {
@@ -1612,7 +1676,7 @@ extension AppModelTests {
         await rig.transcribedTalk()
         let run = Task { await rig.model.translateTranscript() }
         await until("translating") { rig.model.translating }
-        #expect(!rig.model.translated)
+        #expect(rig.model.toolbar.translateLabel == "Translating…")
         await gate.open()
         await run.value
         #expect(!rig.model.translating)
@@ -1625,8 +1689,8 @@ extension AppModelTests {
         await rig.model.translateTranscript()
         rig.model.close()
         rig.model.openRecent(id)
-        #expect(rig.model.transcript == "HELLO WORLD")
-        #expect(!rig.model.translated) // offered again, as Electron does for a reopened recent
+        #expect(rig.model.transcript == frenchText.uppercased())
+        #expect(rig.model.translateOffered) // offered again, as Electron does for a reopened recent
     }
 
     @Test func aFailureShowsElectronsCopyAndKeepsTheText() async throws {
@@ -1636,21 +1700,20 @@ extension AppModelTests {
         let id = try #require(rig.model.currentHistoryID)
         await rig.model.translateTranscript()
         #expect(rig.model.errorMessage == translationErrorMessage(TranslationFailure.unsupportedLanguage))
-        #expect(rig.model.transcript == "hello world")
-        #expect(rig.history.get(id)?.text == "hello world")
+        #expect(rig.model.transcript == frenchText)
+        #expect(rig.history.get(id)?.text == frenchText)
         #expect(!rig.model.translating)
-        #expect(!rig.model.translated)
+        #expect(rig.model.translateOffered)
         #expect(rig.model.toast == nil)
     }
 
     @Test func aShortAnswerIsAnErrorNotAPartialTranscript() async {
         let (rig, translator) = frenchRig()
-        rig.engine.transcribeHandler.set({ _, _ in "un\n\ndeux" })
         translator.handler = { _ in ["one"] }
         await rig.transcribedTalk()
         await rig.model.translateTranscript()
         #expect(rig.model.errorMessage == translationErrorMessage(TranslationFailure.incomplete))
-        #expect(rig.model.transcript == "un\n\ndeux")
+        #expect(rig.model.transcript == frenchText)
     }
 
     @Test func aCancelledTranslationShowsNoError() async {
@@ -1659,7 +1722,7 @@ extension AppModelTests {
         await rig.transcribedTalk()
         await rig.model.translateTranscript()
         #expect(rig.model.errorMessage == nil)
-        #expect(rig.model.transcript == "hello world")
+        #expect(rig.model.transcript == frenchText)
         #expect(!rig.model.translating)
     }
 
@@ -1667,33 +1730,24 @@ extension AppModelTests {
         let (rig, translator) = frenchRig()
         await rig.transcribedTalk()
         let id = try #require(rig.model.currentHistoryID)
-        rig.model.historySaveDelay = .seconds(60)
-        rig.model.editTranscript("bonjour")
+        rig.model.historySaveDelay = .milliseconds(10)
+        let edit = "Bonjour à tous, nous commençons la réunion maintenant."
+        rig.model.editTranscript(edit)
         await rig.model.translateTranscript()
-        #expect(translator.calls == [["bonjour"]])
-        #expect(rig.history.get(id)?.text == "BONJOUR")
-        // The old debounced write can't land later and undo the translation.
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(rig.history.get(id)?.text == "BONJOUR")
+        #expect(translator.calls == [[edit]])
+        #expect(rig.history.get(id)?.text == edit.uppercased())
+        // Past the debounce: the old write can't land later and undo the translation.
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(rig.history.get(id)?.text == edit.uppercased())
+        #expect(rig.model.transcript == edit.uppercased())
     }
 
     @Test func nothingToTranslateDoesNothing() async {
-        let (rig, translator) = frenchRig()
-        rig.engine.transcribeHandler.set({ _, _ in "  \n\n " })
+        let (rig, translator) = frenchRig(text: "  \n\n ")
         await rig.transcribedTalk()
         await rig.model.translateTranscript()
         #expect(translator.calls.isEmpty)
         #expect(!rig.model.translating)
-    }
-
-    @Test func aTranscriptWithNoWordsIsLeftAlone() async {
-        let (rig, translator) = frenchRig()
-        rig.engine.transcribeHandler.set({ _, _ in "[BLANK_AUDIO]" })
-        await rig.transcribedTalk()
-        await rig.model.translateTranscript()
-        #expect(translator.calls.isEmpty)
-        #expect(rig.model.transcript == "[BLANK_AUDIO]")
-        #expect(!rig.model.translated)
     }
 
     @Test func translateIsIgnoredUnlessTranscribedOrWithoutATranslator() async {
@@ -1704,7 +1758,7 @@ extension AppModelTests {
         rig.model.translator = nil
         await rig.model.transcribe()
         await rig.model.translateTranscript()
-        #expect(rig.model.transcript == "hello world")
+        #expect(rig.model.transcript == frenchText)
     }
 
     @Test func oneTranslationAtATime() async {
@@ -1748,7 +1802,7 @@ extension AppModelTests {
     }
 
     /// Starts a translation held on a gate, does `change`, then lets it finish.
-    private func lateTranslation(_ change: (Rig) async throws -> Void) async throws -> (Rig, String) {
+    private func lateTranslation(_ change: (Rig) async throws -> Void) async throws -> (Rig, FakeTranslator, String) {
         let (rig, translator) = frenchRig()
         let gate = Gate()
         translator.handler = { p in await gate.wait(); return p.map { "late \($0)" } }
@@ -1758,31 +1812,32 @@ extension AppModelTests {
         await until("translating") { rig.model.translating }
         try await change(rig)
         #expect(!rig.model.translating)
+        #expect(translator.cancels == 1)
         await gate.open()
         await run.value
         #expect(!rig.model.transcript.contains("late"))
-        #expect(rig.history.get(id)?.text == "hello world")
+        #expect(rig.history.get(id)?.text == frenchText)
         #expect(rig.model.errorMessage == nil)
         #expect(rig.model.toast == nil)
         #expect(!rig.model.translating)
-        return (rig, id)
+        return (rig, translator, id)
     }
 
     @Test func lateTranslationAfterCloseIsDropped() async throws {
-        let (rig, _) = try await lateTranslation { $0.model.close() }
+        let (rig, _, _) = try await lateTranslation { $0.model.close() }
         #expect(rig.model.state == .empty)
         #expect(rig.model.transcript == "")
     }
 
     @Test func lateTranslationAfterAnotherLoadIsDropped() async throws {
-        let (rig, _) = try await lateTranslation { rig in await rig.model.load(.file(rig.file("b.mp3"))) }
+        let (rig, _, _) = try await lateTranslation { rig in await rig.model.load(.file(rig.file("b.mp3"))) }
         #expect(rig.model.media?.name == "b.mp3")
         #expect(rig.model.transcript == "")
     }
 
     @Test func lateTranslationAfterOpeningARecentIsDropped() async throws {
         var other = ""
-        let (rig, _) = try await lateTranslation { rig in
+        let (rig, _, _) = try await lateTranslation { rig in
             other = try #require(rig.history.add(name: "Other", fileName: "other", source: "/o.mp3", text: "autre"))
             rig.model.openRecent(other)
         }
@@ -1791,9 +1846,17 @@ extension AppModelTests {
     }
 
     @Test func cancelTranslationAtQuitDropsTheResult() async throws {
-        let (rig, _) = try await lateTranslation { $0.model.cancelTranslation() }
-        #expect(rig.model.transcript == "hello world")
+        let (rig, _, _) = try await lateTranslation { $0.model.cancelTranslation() }
+        #expect(rig.model.transcript == frenchText)
         #expect(rig.model.state == .transcribed)
+    }
+
+    @Test func cancellingWithNothingRunningLeavesTheTranslatorAlone() async {
+        let (rig, translator) = frenchRig()
+        await rig.transcribedTalk()
+        rig.model.cancelTranslation()
+        rig.model.close()
+        #expect(translator.cancels == 0)
     }
 
     @Test func aTranslationCanRunAgainAfterACancel() async throws {
@@ -1806,10 +1869,10 @@ extension AppModelTests {
         rig.model.cancelTranslation()
         translator.handler = { $0.map { $0.uppercased() } }
         await rig.model.translateTranscript()
-        #expect(rig.model.transcript == "HELLO WORLD")
+        #expect(rig.model.transcript == frenchText.uppercased())
         await gate.open()
         await first.value
-        #expect(rig.model.transcript == "HELLO WORLD")
-        #expect(rig.model.translated)
+        #expect(rig.model.transcript == frenchText.uppercased())
+        #expect(!rig.model.translateOffered)
     }
 }

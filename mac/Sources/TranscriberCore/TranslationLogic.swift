@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 // Translating a finished transcript to English (port of translateTranscript in
 // src/renderer.js). Electron sent the text to Google; this app uses Apple's on-device
@@ -18,7 +19,8 @@ public func offersTranslation(settings: Settings) -> Bool {
 /// translation per piece.
 @MainActor
 public protocol ParagraphTranslating: AnyObject {
-    func translate(_ paragraphs: [String]) async throws -> [String]
+    func translate(_ paragraphs: [String], from source: String?) async throws -> [String]
+    func cancel()
 }
 
 /// Why a translation failed, in words for people. The app maps the framework's errors here.
@@ -115,4 +117,14 @@ public struct TranslatableText: Sendable, Equatable {
             }
         }.joined()
     }
+}
+
+/// The language most of the text is in ("en", "fr", "zh-Hans"…), or nil when it can't be
+/// told. Detected once over the whole transcript, so a short opening line in another
+/// language doesn't decide it.
+public func dominantLanguage(of text: String) -> String? {
+    let recognizer = NLLanguageRecognizer()
+    recognizer.processString(text)
+    guard let language = recognizer.dominantLanguage, language != .undetermined else { return nil }
+    return language.rawValue
 }

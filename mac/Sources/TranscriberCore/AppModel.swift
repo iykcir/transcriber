@@ -23,7 +23,7 @@ public final class AppModel {
     /// The trim selection; nil when it starts at 0 / runs to the end. Set with `setTrim`.
     public private(set) var start: Double?
     public private(set) var end: Double?
-    public internal(set) var transcript = ""
+    public private(set) var transcript = ""
     public private(set) var liveSegments: [Segment] = []
     public private(set) var progressLabel: String?
     public private(set) var progressFraction: Double = 0
@@ -83,14 +83,18 @@ public final class AppModel {
     /// Translates the transcript on the device. Set by the app; Translate does nothing without it.
     @ObservationIgnored public var translator: (any ParagraphTranslating)?
     public internal(set) var translating = false
-    /// The transcript on screen was translated; Translate hides until other media is shown.
-    public internal(set) var translated = false
+    /// Translate is offered for this transcript: set from the settings a run started with
+    /// (src/renderer.js:697), true for a reopened recent (src/renderer.js:960), and false once
+    /// translated or when other media is shown.
+    public internal(set) var translateOffered = false
     @ObservationIgnored var translateTask: Task<[String], Error>?
     @ObservationIgnored var translateRun = 0
 
     public var toolbar: ToolbarButtons {
-        toolbarButtons(state: state, summary: summaryCard, settings: settings, translating: translating,
-                       translated: translated, summarizing: summaryRunning != nil)
+        // A wordless transcript ([BLANK_AUDIO] only) has nothing to translate.
+        toolbarButtons(state: state, summary: summaryCard,
+                       translateOffered: translateOffered && !TranslatableText(transcript).paragraphs.isEmpty,
+                       translating: translating, summarizing: summaryRunning != nil)
     }
 
     /// Settings is a separate window here, not Electron's modal overlay, and menu commands go to
@@ -373,7 +377,8 @@ public final class AppModel {
         let current = self.media ?? media
         switch result {
         case .success(let text):
-            await finishTranscription(text, media: current, generation: generation)
+            await finishTranscription(text, media: current, generation: generation,
+                                      offerTranslation: offersTranslation(settings: request.settings))
         case .failure(let error):
             state = .loaded
             // A user cancel isn't an error: just return to the loaded file.
@@ -409,8 +414,10 @@ public final class AppModel {
         progressFraction = Double(min(max(pct, 0), 100)) / 100
     }
 
-    private func finishTranscription(_ text: String, media: LoadedMedia, generation: Int) async {
+    private func finishTranscription(_ text: String, media: LoadedMedia, generation: Int,
+                                     offerTranslation: Bool) async {
         transcript = text
+        translateOffered = offerTranslation
         state = .transcribed
         if settings.keepHistory {
             if let id = history.add(name: media.name, fileName: media.fileName,
@@ -430,7 +437,7 @@ public final class AppModel {
 
     // MARK: Transcript and recents
 
-    /// The user's edit (or a translation). Written back to the history entry once typing
+    /// The user's edit. Written back to the history entry once typing
     /// pauses, so a keystroke doesn't rewrite history.json.
     public func editTranscript(_ text: String) {
         transcript = text
@@ -478,6 +485,12 @@ public final class AppModel {
         historySaveTask = nil
     }
 
+    /// Replaces the transcript from outside the editor (a translation). The editor then swaps
+    /// its text and forgets the typing before it, so undo can't replay it onto the new text.
+    func replaceTranscript(_ text: String) {
+        transcript = text
+    }
+
     public func openRecent(_ id: String) {
         guard canLoadMedia(state) else { return toastBusy() }
         guard let entry = history.get(id) else {
@@ -487,6 +500,7 @@ public final class AppModel {
         resetForNewMedia()
         media = .recent(entry)
         transcript = entry.text
+        translateOffered = true
         currentHistoryID = id
         summaries = entry.summaries
         summaryShown = pickSummaryKind(summaries: summaries, running: nil, lastChosen: lastChosenKind)
@@ -561,7 +575,7 @@ public final class AppModel {
         currentHistoryID = nil
         clearSummary()
         cancelTranslation()
-        translated = false
+        translateOffered = false
         transcript = ""
         liveSegments = []
         start = nil

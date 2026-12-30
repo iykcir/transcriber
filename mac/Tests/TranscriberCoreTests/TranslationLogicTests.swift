@@ -70,6 +70,15 @@ import Testing
         #expect(t.filled(with: ["One", "Two", "Three"]) == nil)
     }
 
+    @Test func dominantLanguageOfTheWholeText() {
+        #expect(dominantLanguage(of: "Hello everyone, thank you for coming today. We will talk about the budget for next year.") == "en")
+        #expect(dominantLanguage(of: "Bonjour tout le monde, merci d'être venus aujourd'hui. Nous allons parler du budget de l'année prochaine.") == "fr")
+        // A short French opening doesn't decide a mostly English text.
+        #expect(dominantLanguage(of: "Bonjour !\nThanks everyone for joining the call this morning, let's go through the agenda and the open questions.") == "en")
+        #expect(dominantLanguage(of: "") == nil)
+        #expect(dominantLanguage(of: "1234 …") == nil)
+    }
+
     @Test func errorCopy() {
         #expect(translationErrorMessage(TranslationFailure.notInstalled) ==
             "Translation failed: The language pack for this transcript isn't downloaded. Download it when asked, or in System Settings → General → Language & Region → Translation Languages.")
