@@ -2,45 +2,66 @@ import AppKit
 import SwiftUI
 import TranscriberCore
 
-/// The Export button and its format list. File → Export… (⌘S) opens the same list.
+/// The Export button. It pops up a native menu (arrow keys, Return, Esc and type-select
+/// come with NSMenu); File → Export… (⌘S) pops up the same menu from the same spot.
 struct ExportMenu: View {
     let model: AppModel
-    @State private var open = false
+    @State private var anchor = MenuAnchor()
 
     var body: some View {
-        Button { open.toggle() } label: {
+        Button { popUp() } label: {
             HStack(spacing: 4) { Text("Export"); Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)) }
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.small)
         .help("Export (⌘S)")
-        .popover(isPresented: $open, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(ExportFormat.allCases, id: \.self) { format in
-                    Button {
-                        open = false
-                        ExportPanel.present(model, format: format)
-                    } label: {
-                        HStack {
-                            Text(format.menuTitle)
-                            Spacer()
-                            Text(".\(format.ext)").foregroundStyle(.secondary)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                }
-            }
-            .frame(width: 190).padding(.vertical, 4)
-        }
+        .background(MenuAnchorView(anchor: anchor))
         .onReceive(NotificationCenter.default.publisher(for: .showExportMenu)) { _ in
-            if model.commands.export { open = true }
+            if model.commands.export { popUp() }
         }
+    }
+
+    private func popUp() {
+        guard let view = anchor.view else { return }
+        let target = ExportMenuTarget { ExportPanel.present(model, format: $0) }
+        let menu = NSMenu()
+        for format in ExportFormat.allCases {
+            let item = NSMenuItem(title: format.menuLabel, action: #selector(ExportMenuTarget.pick(_:)), keyEquivalent: "")
+            item.target = target
+            item.representedObject = format.rawValue
+            menu.addItem(item)
+        }
+        // Blocks until the menu closes, so `target` outlives its use.
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.height + 4 : -4), in: view)
+        withExtendedLifetime(target) {}
     }
 }
 
-/// The save panel and the write, shared by the menu list.
+@MainActor
+private final class MenuAnchor {
+    weak var view: NSView?
+}
+
+private struct MenuAnchorView: NSViewRepresentable {
+    let anchor: MenuAnchor
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        anchor.view = view
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) { anchor.view = view }
+}
+
+@MainActor
+private final class ExportMenuTarget: NSObject {
+    let handler: (ExportFormat) -> Void
+    init(handler: @escaping (ExportFormat) -> Void) { self.handler = handler }
+    @objc func pick(_ item: NSMenuItem) {
+        if let raw = item.representedObject as? String, let format = ExportFormat(rawValue: raw) { handler(format) }
+    }
+}
+
+/// The save panel and the write, shared by the menu.
 @MainActor
 enum ExportPanel {
     static func present(_ model: AppModel, format: ExportFormat) {
@@ -60,6 +81,7 @@ enum ExportPanel {
                     try await Task.detached {
                         try writeExport(format, transcript: transcript, title: title, summary: summary, to: url)
                     }.value
+                    model.showToast("Saved as \(format.savedLabel)")
                 } catch {
                     model.errorMessage = (error as? LocalizedError)?.errorDescription ?? "Export failed: \(error.localizedDescription)"
                 }

@@ -18,7 +18,7 @@ public func toolbarButtons(state: AppState, summary: SummaryView) -> ToolbarButt
     return ToolbarButtons(
         showSummarize: summary.showSummarizeButton,
         summarizeEnabled: summary.summarizeEnabled,
-        summarizeHelp: summary.summarizeEnabled ? "Summarize this transcript" : summarizeNeedsKeyHelp,
+        summarizeHelp: summary.summarizeEnabled ? "" : summarizeNeedsKeyHelp,
         copyEnabled: commands.copy,
         exportEnabled: commands.export)
 }
@@ -35,10 +35,15 @@ public func recentMeta(_ item: HistorySummary, now: Date = .now) -> String {
     return [relativeTime(date, now: now), statsLabel(words: item.words)].filter { !$0.isEmpty }.joined(separator: " · ")
 }
 
-/// The footer under the transcript. Passes only finite durations to `statsLabel`.
-public func transcriptStats(_ text: String, duration: Double?) -> String {
-    let d = duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 0
-    return statsLabel(words: countWords(text), durationSec: d)
+/// The footer under the transcript: the audio length is what was transcribed (the trim
+/// selection), and unknown without a waveform. Only finite, positive lengths are passed on.
+public func transcriptStats(_ text: String, duration: Double?, start: Double? = nil, end: Double? = nil) -> String {
+    var length = 0.0
+    if let duration {
+        let l = (end ?? duration) - (start ?? 0)
+        if l.isFinite && l > 0 { length = l }
+    }
+    return statsLabel(words: countWords(text), durationSec: length)
 }
 
 /// The spelling-hints explanation, shown while the field has focus and text (src/index.html:1230).

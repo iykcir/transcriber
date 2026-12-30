@@ -8,7 +8,10 @@ struct TranscriberApp: App {
     @State private var shell = AppShell()
 
     init() {
-        // Read by AppKit at launch: never restore window state (a window closed before quitting would otherwise stay closed, and the app starts invisible).
+        // A window that was closed (or an app killed) before quitting is saved as "no windows",
+        // and AppKit restored exactly that: the app ran with nothing on screen. The scene API
+        // (`.defaultLaunchBehavior(.presented)`, with and without `.restorationBehavior(.disabled)`)
+        // did not change this in the smoke check, so restoration is switched off app-wide.
         UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
     }
 
@@ -42,7 +45,7 @@ private struct MainWindow: View {
             }
             .toolbar(removing: .title)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-            .containerBackground(.thickMaterial, for: .window)
+            .containerBackground(for: .window) { WindowVibrancy() }
             .task { shell.start(model) }
     }
 }
@@ -103,4 +106,17 @@ private func makeModel() -> AppModel {
         keyStore: KeychainAPIKeyStore(),
         summarizer: ClaudeSummarizer(),
         podcasts: PodcastResolver(regions: regions))
+}
+
+/// Electron's `vibrancy: 'under-window'` with `visualEffectState: 'active'`: translucent
+/// behind the window, and it stays that way when the window is inactive.
+private struct WindowVibrancy: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .underWindowBackground
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }

@@ -14,7 +14,8 @@ struct TranscriptView: View {
                 .padding(8)
                 .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityLabel("Transcript")
-            Text(transcriptStats(model.transcript, duration: model.media?.waveform?.duration))
+            Text(transcriptStats(model.transcript, duration: model.media?.waveform?.duration,
+                            start: model.start, end: model.end))
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }

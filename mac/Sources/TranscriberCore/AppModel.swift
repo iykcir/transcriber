@@ -27,6 +27,8 @@ public final class AppModel {
     public private(set) var progressLabel: String?
     public private(set) var progressFraction: Double = 0
     public var errorMessage: String?
+    /// A transient message ("Copied to clipboard"); clears itself after `toastDuration`.
+    public private(set) var toast: String?
     /// The Spelling hints field. Written to `settings.prompt` (trimmed) once typing pauses,
     /// on `flushPrompt()`, and before a transcription starts.
     public var promptDraft: String {
@@ -85,6 +87,9 @@ public final class AppModel {
     @ObservationIgnored private var historySaveTask: Task<Void, Never>?
     /// How long typing must pause before an edit is written to history (Electron: 600 ms).
     @ObservationIgnored var historySaveDelay: Duration = .milliseconds(600)
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+    /// Electron's showToast default (src/renderer.js:86).
+    @ObservationIgnored var toastDuration: Duration = .milliseconds(2500)
     @ObservationIgnored private var promptSaveTask: Task<Void, Never>?
     @ObservationIgnored var promptSaveDelay: Duration = .milliseconds(500)
     @ObservationIgnored private let fetch: Fetch
@@ -123,7 +128,7 @@ public final class AppModel {
     }
 
     private func load(_ s: MediaSource, episode: ResolvedEpisode?) async {
-        guard canLoadMedia(state) else { return }
+        guard canLoadMedia(state) else { return toastBusy() }
         let item: LoadedMedia
         if let episode {
             item = .episode(episode)
@@ -177,7 +182,8 @@ public final class AppModel {
     /// without touching the media on screen; anything else loads as a stream.
     public func loadLink(_ text: String) async {
         var link = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !link.isEmpty, canLoadMedia(state) else { return }
+        guard !link.isEmpty else { return }
+        guard canLoadMedia(state) else { return toastBusy() }
         linkRequest += 1
         let request = linkRequest
         var kind = podcastLinkKind(link)
@@ -240,7 +246,7 @@ public final class AppModel {
 
     /// Back to the empty drop zone.
     public func close() {
-        guard canLoadMedia(state) else { return }
+        guard canLoadMedia(state) else { return toastBusy() }
         showEmpty()
         // After the preview task is cancelled, so it can't refill the cache.
         let engine = self.engine
@@ -416,7 +422,7 @@ public final class AppModel {
     }
 
     public func openRecent(_ id: String) {
-        guard canLoadMedia(state) else { return }
+        guard canLoadMedia(state) else { return toastBusy() }
         guard let entry = history.get(id) else {
             refreshRecents()
             return
@@ -459,6 +465,24 @@ public final class AppModel {
             currentHistoryID = nil
             refreshRecents()
         }
+    }
+
+    // MARK: Toast
+
+    public func showToast(_ message: String) {
+        toastTask?.cancel()
+        toast = message
+        let delay = toastDuration
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.toast = nil
+        }
+    }
+
+    /// New media can't replace the input mid-recording or mid-transcription (guardLoadMedia).
+    private func toastBusy() {
+        showToast(state == .recording ? "Stop the recording first" : "Cancel the current transcription first")
     }
 
     // MARK: Helpers

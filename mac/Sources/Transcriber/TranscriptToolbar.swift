@@ -18,10 +18,7 @@ struct TranscriptToolbar: View {
                 .disabled(!buttons.summarizeEnabled)
                 .help(buttons.summarizeHelp)
             }
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(model.transcript, forType: .string)
-            } label: { Label("Copy", systemImage: "doc.on.doc") }
+            Button { copyTranscript(model) } label: { Label("Copy", systemImage: "doc.on.doc") }
             .disabled(!buttons.copyEnabled)
             .help("Copy (⌘⇧C)")
             ExportMenu(model: model).disabled(!buttons.exportEnabled)
@@ -30,4 +27,12 @@ struct TranscriptToolbar: View {
         .frame(maxWidth: readingWidth)
         .frame(maxWidth: .infinity)
     }
+}
+
+/// Copy (toolbar button and ⌘⇧C): the transcript to the pasteboard, then a toast.
+@MainActor
+func copyTranscript(_ model: AppModel) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(model.transcript, forType: .string)
+    model.showToast("Copied to clipboard")
 }

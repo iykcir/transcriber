@@ -18,6 +18,7 @@ import Testing
         #expect(t.summarizeHelp == "Add your Anthropic API key in Settings to summarize")
         let keyed = summaryView(hasKey: true, summaries: Summaries(), shown: .overview, running: nil, errors: [:])
         #expect(toolbarButtons(state: .transcribed, summary: keyed).summarizeEnabled)
+        #expect(toolbarButtons(state: .transcribed, summary: keyed).summarizeHelp == "")
         let loaded = toolbarButtons(state: .loaded, summary: keyed)
         #expect(!loaded.copyEnabled && !loaded.exportEnabled)
     }
@@ -39,6 +40,30 @@ import Testing
         #expect(transcriptStats("one two", duration: .infinity) == "2 words")
         #expect(transcriptStats("one two", duration: 125) == "2 words · 2:05")
         #expect(transcriptStats("", duration: 10) == "")
+    }
+
+    @Test func statsUseTheTrimmedLength() {
+        #expect(transcriptStats("one two", duration: 600, start: 60, end: 185) == "2 words · 2:05")
+        #expect(transcriptStats("one two", duration: 600, start: nil, end: 125) == "2 words · 2:05")
+        #expect(transcriptStats("one two", duration: 600, start: 475, end: nil) == "2 words · 2:05")
+        #expect(transcriptStats("one two", duration: nil, start: 60, end: 185) == "2 words")
+        #expect(transcriptStats("one two", duration: 600, start: 300, end: 100) == "2 words")
+    }
+
+    @Test func savedLabelsMatchElectron() {
+        #expect(ExportFormat.allCases.map(\.savedLabel) == ["TXT", "Markdown", "DOCX", "SRT", "PDF"])
+    }
+
+    @Test func exportIncludesTheSummary() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "export-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let summary = Summary(kind: .overview, overview: "A short overview.", topics: [], createdAt: 0)
+        for format in [ExportFormat.txt, .md] {
+            let url = dir.appending(path: "s.\(format.ext)")
+            try writeExport(format, transcript: "hello", title: "t", summary: summary, to: url)
+            #expect(try String(contentsOf: url, encoding: .utf8).contains("A short overview."), "\(format)")
+        }
     }
 
     @Test func writesEachFormat() throws {

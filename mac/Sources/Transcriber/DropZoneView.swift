@@ -6,12 +6,7 @@ import TranscriberCore
 struct DropZoneView: View {
     let model: AppModel
     @State private var link = ""
-    @State private var targeted: Bool
-
-    init(model: AppModel, targeted: Bool = false) {
-        self.model = model
-        _targeted = State(initialValue: targeted)
-    }
+    let targeted: Bool
 
     var body: some View {
         VStack(spacing: 14) {
@@ -24,11 +19,10 @@ struct DropZoneView: View {
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .onTapGesture { OpenAudioPanel.present(model) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Drop audio or video, or click to browse")
             .accessibilityAddTraits(.isButton)
+            .accessibilityAction { OpenAudioPanel.present(model) }
 
             // Task 20: Record mic / System audio chips go here.
             HStack {
@@ -42,6 +36,9 @@ struct DropZoneView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, minHeight: 190)
+        // The whole zone opens the file dialog; the link field and buttons take their own clicks.
+        .background(
+            Color.clear.contentShape(Rectangle()).onTapGesture { OpenAudioPanel.present(model) })
         .background(
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(targeted ? Color.accentColor : Color.secondary.opacity(0.4),

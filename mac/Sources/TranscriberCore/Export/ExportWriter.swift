@@ -10,6 +10,17 @@ extension ExportFormat {
     /// The save panel's title.
     public var panelTitle: String { "Save Transcript as \(saveTitle)" }
 
+    /// The toast after a save: "Saved as <label>" (src/renderer.js:864-884).
+    public var savedLabel: String {
+        switch self {
+        case .txt: "TXT"
+        case .md: "Markdown"
+        case .docx: "DOCX"
+        case .srt: "SRT"
+        case .pdf: "PDF"
+        }
+    }
+
     /// The Export menu's row: "Plain text .txt".
     public var menuLabel: String { "\(menuTitle) .\(ext)" }
 }

@@ -991,6 +991,61 @@ private func settle() async {
         await until("debounced write") { rig.history.get(id)?.text == "hey" }
     }
 
+    // MARK: Toast
+
+    @Test func toastShowsThenClears() async {
+        let rig = Rig()
+        rig.model.toastDuration = .milliseconds(80)
+        rig.model.showToast("Copied to clipboard")
+        #expect(rig.model.toast == "Copied to clipboard")
+        await until("toast cleared") { rig.model.toast == nil }
+    }
+
+    @Test func newerToastReplacesAndRestartsTheTimer() async throws {
+        let rig = Rig()
+        rig.model.toastDuration = .milliseconds(150)
+        rig.model.showToast("one")
+        try await Task.sleep(for: .milliseconds(100))
+        rig.model.showToast("two")
+        try await Task.sleep(for: .milliseconds(100)) // "one" would have expired by now
+        #expect(rig.model.toast == "two")
+        await until("cleared") { rig.model.toast == nil }
+    }
+
+    @Test func defaultToastDurationIsElectrons() {
+        #expect(Rig().model.toastDuration == .milliseconds(2500))
+    }
+
+    @Test func loadingWhileTranscribingToasts() async {
+        let rig = Rig()
+        let gate = Gate()
+        rig.engine.transcribeHandler.set({ _, _ in await gate.wait(); return "x" })
+        let url = await rig.loadTalk()
+        let run = Task { await rig.model.transcribe() }
+        await until("transcribing") { rig.model.state == .transcribing }
+        await rig.model.load(.file(url))
+        #expect(rig.model.toast == "Cancel the current transcription first")
+        rig.model.toastDuration = .milliseconds(1)
+        await rig.model.loadLink("https://example.com/a.mp3")
+        #expect(rig.model.toast == "Cancel the current transcription first")
+        await gate.open()
+        await run.value
+    }
+
+    @Test func loadingWhileRecordingToasts() async {
+        let rig = Rig()
+        rig.model.beginRecording()
+        await rig.model.load(.file(rig.file("a.mp3")))
+        #expect(rig.model.toast == "Stop the recording first")
+    }
+
+    @Test func emptyLinkWhileBusyDoesNotToast() async {
+        let rig = Rig()
+        rig.model.beginRecording()
+        await rig.model.loadLink("  ")
+        #expect(rig.model.toast == nil)
+    }
+
     @Test func spellingHintsAreSavedOnceTypingPauses() async throws {
         let rig = Rig()
         rig.model.promptSaveDelay = .milliseconds(100)

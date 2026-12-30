@@ -33,10 +33,7 @@ struct AppCommands: Commands {
         }
         CommandGroup(after: .pasteboard) {
             Divider()
-            Button("Copy Transcript") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(model.transcript, forType: .string)
-            }
+            Button("Copy Transcript") { copyTranscript(model) }
             .keyboardShortcut("c", modifiers: [.command, .shift])
             .disabled(!model.commands.copy)
         }
