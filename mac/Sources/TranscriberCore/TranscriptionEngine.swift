@@ -67,6 +67,8 @@ public enum TranscribeError: LocalizedError, Equatable {
 public protocol TranscriptionServing: Sendable {
     func transcribe(_ r: TranscribeRequest, onEvent: @escaping @Sendable (TranscribeEvent) -> Void) async throws -> String
     func waveform(for s: MediaSource, buckets: Int) async throws -> (Waveform, previewURL: URL)
+    /// Drops the cached YouTube preview (the user closed the media).
+    func clearPreviewCache() async
 }
 
 /// Splits a byte stream into whole lines, carrying a partial last line to the next chunk.

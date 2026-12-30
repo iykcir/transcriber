@@ -96,6 +96,14 @@ private func raw(_ file: URL) throws -> [String: Any] {
         #expect(p.bin.lastPathComponent == "bin")
     }
 
+    @Test func appPathsDataDirOverride() {
+        let custom = AppPaths.current(environment: ["TRANSCRIBER_DATA_DIR": "/tmp/tx data"])
+        #expect(custom.root.path == "/tmp/tx data")
+        #expect(custom.config.path == "/tmp/tx data/config.json")
+        #expect(AppPaths.current(environment: [:]).root == AppPaths.standard.root)
+        #expect(AppPaths.current(environment: ["TRANSCRIBER_DATA_DIR": ""]).root == AppPaths.standard.root)
+    }
+
     @Test func languages() {
         #expect(supportedLanguages.count == 15)
         #expect(supportedLanguages.first?.code == "auto")
