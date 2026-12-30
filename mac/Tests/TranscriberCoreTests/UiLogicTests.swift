@@ -45,6 +45,15 @@ import Testing
         #expect(formatTopicTime(3725.9) == "1:02:05")
     }
 
+    @Test func formatTopicTimeIgnoresTimesThatAreNotUsable() {
+        // A summary read from history.json may hold anything; none of these may trap.
+        #expect(formatTopicTime(.nan) == "")
+        #expect(formatTopicTime(.infinity) == "")
+        #expect(formatTopicTime(-.infinity) == "")
+        #expect(formatTopicTime(-5) == "")
+        #expect(formatTopicTime(1e30) == "")
+    }
+
     @Test func statsLabelCases() {
         #expect(statsLabel(words: 0, durationSec: 30) == "")
         #expect(statsLabel(words: 1) == "1 word")

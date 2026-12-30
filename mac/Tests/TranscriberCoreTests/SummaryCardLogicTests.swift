@@ -23,6 +23,29 @@ private func auto(
         #expect(otherKind(.notes) == .overview)
     }
 
+    @Test func pickerKeysFlipBetweenTheKindsAndHomeEndPickTheEnds() {
+        for key in [SummaryPickerKey.left, .right, .up, .down] {
+            #expect(summaryKind(afterKey: key, shown: .overview) == .notes)
+            #expect(summaryKind(afterKey: key, shown: .notes) == .overview)
+        }
+        #expect(summaryKind(afterKey: .home, shown: .notes) == .overview)
+        #expect(summaryKind(afterKey: .end, shown: .overview) == .notes)
+    }
+
+    @Test func cardCopyNamesTheKind() {
+        #expect(summaryRunningText(.overview) == "Summarizing…")
+        #expect(summaryRunningText(.notes) == "Making notes…")
+        #expect(summaryEmptyText(.overview) == "No overview yet")
+        #expect(summaryEmptyText(.notes) == "No notes yet")
+        #expect(summaryMakeLabel(.overview) == "Make overview")
+        #expect(summaryMakeLabel(.notes) == "Make notes")
+        #expect(summaryWaitTitle(blockedBy: .notes) == "Wait for the notes to finish")
+        #expect(summaryWaitTitle(blockedBy: .overview) == "Wait for the overview to finish")
+        #expect(summaryWaitTitle(blockedBy: nil) == "")
+        #expect(summaryRegenTitle(blockedBy: nil) == "Summarize again")
+        #expect(summaryRegenTitle(blockedBy: .notes) == "Wait for the notes to finish")
+    }
+
     @Test func pickSummaryKindFollowsTheOpenRules() {
         #expect(pickSummaryKind(summaries: Summaries(overview: ov), running: .notes, lastChosen: .overview) == .notes)
         #expect(pickSummaryKind(summaries: Summaries(overview: ov, notes: nt), running: nil, lastChosen: .notes) == .notes)

@@ -4,6 +4,31 @@ public func otherKind(_ k: SummaryKind) -> SummaryKind {
     k == .notes ? .overview : .notes
 }
 
+/// Keys the Overview | Notes switch answers while it has focus.
+public enum SummaryPickerKey: Sendable { case left, right, up, down, home, end }
+
+/// The kind a key picks: with two kinds every arrow flips; Home and End pick the ends.
+public func summaryKind(afterKey key: SummaryPickerKey, shown: SummaryKind) -> SummaryKind {
+    switch key {
+    case .left, .right, .up, .down: otherKind(shown)
+    case .home: .overview
+    case .end: .notes
+    }
+}
+
+private func kindWord(_ k: SummaryKind) -> String { k == .notes ? "notes" : "overview" }
+
+public func summaryRunningText(_ k: SummaryKind) -> String { k == .notes ? "Making notes…" : "Summarizing…" }
+public func summaryEmptyText(_ k: SummaryKind) -> String { "No \(kindWord(k)) yet" }
+public func summaryMakeLabel(_ k: SummaryKind) -> String { "Make \(kindWord(k))" }
+/// The tooltip on a disabled Make, ⟳ or Retry; "" when nothing is blocking.
+public func summaryWaitTitle(blockedBy: SummaryKind?) -> String {
+    blockedBy.map { "Wait for the \(kindWord($0)) to finish" } ?? ""
+}
+public func summaryRegenTitle(blockedBy: SummaryKind?) -> String {
+    blockedBy == nil ? "Summarize again" : summaryWaitTitle(blockedBy: blockedBy)
+}
+
 /// Which kind the Summary card opens on: a kind being made; else the kind the
 /// user last chose on the switch, if this transcript has it; else the kind it
 /// has; else the last chosen kind.

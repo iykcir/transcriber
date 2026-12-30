@@ -35,7 +35,7 @@ struct ContentView: View {
                 }
                 if model.state == .transcribed {
                     TranscriptToolbar(model: model)
-                    // Task 21: the summary card goes here.
+                    SummaryCard(model: model)
                     TranscriptView(model: model)
                 }
                 if model.state == .loaded || model.state == .resolving { Spacer(minLength: 0) }

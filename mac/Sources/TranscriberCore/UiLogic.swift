@@ -50,9 +50,11 @@ public func hasSpokenText(_ text: String) -> Bool {
     text.replacing(bracketedRE, with: " ").firstMatch(of: letterOrDigitRE) != nil
 }
 
-/// A topic's start time as M:SS, or H:MM:SS from an hour up; "" when unknown.
+/// A topic's start time as M:SS, or H:MM:SS from an hour up; "" when unknown. A time that can't
+/// be one (NaN, infinite, negative, absurdly large) counts as unknown: summaries come from
+/// history.json, and `Int(_:)` traps on those.
 public func formatTopicTime(_ sec: Double?) -> String {
-    guard let sec else { return "" }
+    guard let sec, sec.isFinite, sec >= 0, sec < 1e12 else { return "" }
     return clock(Int(sec.rounded(.down)))
 }
 
