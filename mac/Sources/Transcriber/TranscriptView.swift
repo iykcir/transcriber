@@ -9,7 +9,9 @@ struct TranscriptView: View {
 
     var body: some View {
         VStack(spacing: 6) {
+            // Read-only while translating, so typing can't be overwritten by the translation.
             TranscriptEditor(text: Binding(get: { model.transcript }, set: { model.editTranscript($0) }),
+                             editable: !model.translating,
                              onFileDrop: { url in Task { await model.load(.file(url)) } })
                 .padding(8)
                 .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
@@ -27,6 +29,7 @@ struct TranscriptView: View {
 /// The editable transcript: a text view that loads a dropped file instead of inserting its path.
 private struct TranscriptEditor: NSViewRepresentable {
     @Binding var text: String
+    let editable: Bool
     let onFileDrop: (URL) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -63,6 +66,7 @@ private struct TranscriptEditor: NSViewRepresentable {
         context.coordinator.parent = self
         guard let textView = scroll.documentView as? FileDropTextView else { return }
         textView.onFileDrop = onFileDrop
+        if textView.isEditable != editable { textView.isEditable = editable }
         // Only when it differs (a reopened recent, a translation): setting it moves the caret.
         if textView.string != text { textView.replaceText(text) }
     }

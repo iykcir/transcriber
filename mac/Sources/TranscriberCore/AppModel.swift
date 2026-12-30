@@ -2,12 +2,13 @@ import Foundation
 import Observation
 
 // The single source of truth the SwiftUI views bind to. Port of the state and
-// flows in src/renderer.js (load, link, transcribe, recents, summaries).
+// flows in src/renderer.js (load, link, transcribe, recents, summaries,
+// translation).
 //
 // `mediaGeneration` goes up whenever the media on screen changes (load, close,
 // recording). Every async result captures it first and is dropped when it no
-// longer matches, so a late waveform, podcast resolve, live segment or summary
-// never lands on newer media or its history entry.
+// longer matches, so a late waveform, podcast resolve, live segment, summary or
+// translation never lands on newer media or its history entry.
 
 let summaryKindKey = "summaryKind"
 let summaryCollapsedKey = "summaryCollapsed"
@@ -22,7 +23,7 @@ public final class AppModel {
     /// The trim selection; nil when it starts at 0 / runs to the end. Set with `setTrim`.
     public private(set) var start: Double?
     public private(set) var end: Double?
-    public private(set) var transcript = ""
+    public internal(set) var transcript = ""
     public private(set) var liveSegments: [Segment] = []
     public private(set) var progressLabel: String?
     public private(set) var progressFraction: Double = 0
@@ -75,6 +76,21 @@ public final class AppModel {
     public var summaryCard: SummaryView {
         summaryView(hasKey: hasAPIKey, summaries: summaries, shown: summaryShown,
                     running: summaryRunning, errors: summaryErrors)
+    }
+
+    // MARK: Translation state
+
+    /// Translates the transcript on the device. Set by the app; Translate does nothing without it.
+    @ObservationIgnored public var translator: (any ParagraphTranslating)?
+    public internal(set) var translating = false
+    /// The transcript on screen was translated; Translate hides until other media is shown.
+    public internal(set) var translated = false
+    @ObservationIgnored var translateTask: Task<[String], Error>?
+    @ObservationIgnored var translateRun = 0
+
+    public var toolbar: ToolbarButtons {
+        toolbarButtons(state: state, summary: summaryCard, settings: settings, translating: translating,
+                       translated: translated, summarizing: summaryRunning != nil)
     }
 
     /// Settings is a separate window here, not Electron's modal overlay, and menu commands go to
@@ -544,6 +560,8 @@ public final class AppModel {
         titleTask = nil
         currentHistoryID = nil
         clearSummary()
+        cancelTranslation()
+        translated = false
         transcript = ""
         liveSegments = []
         start = nil

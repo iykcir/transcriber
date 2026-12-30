@@ -2,15 +2,20 @@ import AppKit
 import SwiftUI
 import TranscriberCore
 
-/// Above the transcript: Translate (Task 22 goes first), Summarize, Copy, Export.
+/// Above the transcript: Translate, Summarize, Copy, Export.
 struct TranscriptToolbar: View {
     let model: AppModel
 
     var body: some View {
-        let buttons = toolbarButtons(state: model.state, summary: model.summaryCard)
+        let buttons = model.toolbar
         HStack(spacing: 8) {
             Spacer()
-            // Task 22: the Translate button goes here.
+            if buttons.showTranslate {
+                Button {
+                    Task { await model.translateTranscript() }
+                } label: { Label(buttons.translateLabel, systemImage: "character.book.closed") }
+                .disabled(!buttons.translateEnabled)
+            }
             if buttons.showSummarize {
                 Button {
                     Task { await model.summarize(model.lastChosenKind) }

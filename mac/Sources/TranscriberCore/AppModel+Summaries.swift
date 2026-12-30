@@ -6,7 +6,7 @@ import Foundation
 
 extension AppModel {
     public func summarize(_ kind: SummaryKind) async {
-        guard hasAPIKey, summaryRunning == nil else { return }
+        guard hasAPIKey, summaryRunning == nil, !translating else { return }
         summaryShown = kind // show the run, without changing the remembered choice
         summaryErrors[kind] = nil
         guard let key = keyStore.get() else {

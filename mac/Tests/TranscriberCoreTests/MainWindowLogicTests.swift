@@ -13,14 +13,42 @@ import Testing
 
     @Test func toolbarFollowsStateAndKey() {
         let none = summaryView(hasKey: false, summaries: Summaries(), shown: .overview, running: nil, errors: [:])
-        let t = toolbarButtons(state: .transcribed, summary: none)
+        let t = toolbarButtons(state: .transcribed, summary: none, settings: Settings())
         #expect(t.showSummarize && !t.summarizeEnabled && t.copyEnabled && t.exportEnabled)
         #expect(t.summarizeHelp == "Add your Anthropic API key in Settings to summarize")
         let keyed = summaryView(hasKey: true, summaries: Summaries(), shown: .overview, running: nil, errors: [:])
-        #expect(toolbarButtons(state: .transcribed, summary: keyed).summarizeEnabled)
-        #expect(toolbarButtons(state: .transcribed, summary: keyed).summarizeHelp == "")
-        let loaded = toolbarButtons(state: .loaded, summary: keyed)
+        #expect(toolbarButtons(state: .transcribed, summary: keyed, settings: Settings()).summarizeEnabled)
+        #expect(toolbarButtons(state: .transcribed, summary: keyed, settings: Settings()).summarizeHelp == "")
+        let loaded = toolbarButtons(state: .loaded, summary: keyed, settings: Settings())
         #expect(!loaded.copyEnabled && !loaded.exportEnabled)
+    }
+
+    @Test func translateFollowsSettingsAndRuns() {
+        let keyed = summaryView(hasKey: true, summaries: Summaries(), shown: .overview, running: nil, errors: [:])
+        var fr = Settings()
+        fr.language = "fr"
+        let idle = toolbarButtons(state: .transcribed, summary: keyed, settings: fr)
+        #expect(idle.showTranslate && idle.translateEnabled && idle.translateLabel == "Translate to English")
+        #expect(idle.summarizeEnabled)
+
+        var en = fr
+        en.language = "en"
+        #expect(!toolbarButtons(state: .transcribed, summary: keyed, settings: en).showTranslate)
+        var whisperTranslated = fr
+        whisperTranslated.translate = true
+        #expect(!toolbarButtons(state: .transcribed, summary: keyed, settings: whisperTranslated).showTranslate)
+        #expect(!toolbarButtons(state: .loaded, summary: keyed, settings: fr).showTranslate)
+        #expect(!toolbarButtons(state: .transcribing, summary: keyed, settings: fr).showTranslate)
+        // Hidden once translated, as Electron does.
+        #expect(!toolbarButtons(state: .transcribed, summary: keyed, settings: fr, translated: true).showTranslate)
+
+        // One job at a time: translating blocks Summarize, summarizing blocks Translate.
+        let running = toolbarButtons(state: .transcribed, summary: keyed, settings: fr, translating: true)
+        #expect(running.showTranslate && !running.translateEnabled && running.translateLabel == "Translating…")
+        #expect(!running.summarizeEnabled)
+        let summarizing = toolbarButtons(state: .transcribed, summary: keyed, settings: fr, summarizing: true)
+        #expect(summarizing.showTranslate && !summarizing.translateEnabled)
+        #expect(summarizing.translateLabel == "Translate to English")
     }
 
     @Test func recentRows() {

@@ -6,6 +6,7 @@ import TranscriberCore
 struct TranscriberApp: App {
     @State private var model = makeModel()
     @State private var shell = AppShell()
+    @State private var translator = Translator()
 
     init() {
         // A window that was closed (or an app killed) before quitting is saved as "no windows",
@@ -17,7 +18,7 @@ struct TranscriberApp: App {
 
     var body: some Scene {
         Window("Transcriber", id: "main") {
-            MainWindow(model: model, shell: shell)
+            MainWindow(model: model, shell: shell, translator: translator)
         }
         .defaultSize(width: 900, height: 700)
         .commands { AppCommands(model: model) }
@@ -32,6 +33,7 @@ struct TranscriberApp: App {
 private struct MainWindow: View {
     let model: AppModel
     let shell: AppShell
+    let translator: Translator
 
     var body: some View {
         ContentView(model: model)
@@ -46,9 +48,17 @@ private struct MainWindow: View {
             .toolbar(removing: .title)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             .containerBackground(for: .window) { WindowVibrancy() }
-            .task { shell.start(model) }
-            // Closing the window mid-recording stops it and deletes the file.
-            .onDisappear { model.abandonRecording() }
+            .translator(translator)
+            .task {
+                model.translator = translator
+                shell.start(model)
+            }
+            // Closing the window mid-recording stops it and deletes the file; a translation
+            // in flight is dropped, since its session goes with the window.
+            .onDisappear {
+                model.abandonRecording()
+                model.cancelTranslation()
+            }
     }
 }
 
@@ -69,7 +79,7 @@ final class AppShell {
         dock.track(model)
         model.onJobFinished = { [notifier] outcome, name in notifier.notify(outcome, name: name) }
         // A transcript edit still waiting for its debounced save is written before quitting,
-        // and a recording in progress is stopped and deleted.
+        // a recording in progress is stopped and deleted, and a translation is dropped.
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { _ in
@@ -77,6 +87,7 @@ final class AppShell {
                 model.flushPrompt()
                 model.flushTranscriptEdit()
                 model.abandonRecording()
+                model.cancelTranslation()
             }
         }
         // Once per launch, unless turned off; deferred so it doesn't compete with startup.

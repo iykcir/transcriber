@@ -1557,3 +1557,259 @@ private func settle() async {
         #expect(rig.history.list().isEmpty)
     }
 }
+
+// MARK: Translation
+
+/// Records each request; the handler can hold on a gate or fail. Like `Gate`, it ignores
+/// cancellation, so a late result really arrives after the model moved on.
+@MainActor
+private final class FakeTranslator: ParagraphTranslating {
+    var handler: ([String]) async throws -> [String] = { $0.map { $0.uppercased() } }
+    private(set) var calls: [[String]] = []
+
+    func translate(_ paragraphs: [String]) async throws -> [String] {
+        calls.append(paragraphs)
+        return try await handler(paragraphs)
+    }
+}
+
+extension AppModelTests {
+    /// A French setup with a translator attached.
+    private func frenchRig(key: String? = nil) -> (Rig, FakeTranslator) {
+        let rig = Rig(key: key, settings: { $0.language = "fr" })
+        let translator = FakeTranslator()
+        rig.model.translator = translator
+        return (rig, translator)
+    }
+
+    @Test func translateReplacesTheTranscriptSavesItAndKeepsSummaries() async throws {
+        let (rig, translator) = frenchRig(key: "sk-test")
+        rig.engine.transcribeHandler.set({ _, _ in "bonjour\n\ntout le monde" })
+        await rig.transcribedTalk()
+        await rig.model.summarize(.overview)
+        let id = try #require(rig.model.currentHistoryID)
+        let summary = try #require(rig.model.summaries.overview)
+        rig.model.errorMessage = "an old error"
+
+        await rig.model.translateTranscript()
+
+        #expect(translator.calls == [["bonjour", "tout le monde"]])
+        #expect(rig.model.transcript == "BONJOUR\n\nTOUT LE MONDE")
+        #expect(rig.history.get(id)?.text == "BONJOUR\n\nTOUT LE MONDE")
+        #expect(rig.model.summaries.overview == summary)
+        #expect(rig.history.get(id)?.summaries.overview == summary)
+        #expect(rig.model.toast == "Translation complete")
+        #expect(rig.model.errorMessage == nil)
+        #expect(!rig.model.translating)
+        #expect(rig.model.translated)
+        #expect(rig.model.state == .transcribed)
+    }
+
+    @Test func translatingIsShownWhileItRuns() async {
+        let (rig, translator) = frenchRig()
+        let gate = Gate()
+        translator.handler = { await gate.wait(); return $0 }
+        await rig.transcribedTalk()
+        let run = Task { await rig.model.translateTranscript() }
+        await until("translating") { rig.model.translating }
+        #expect(!rig.model.translated)
+        await gate.open()
+        await run.value
+        #expect(!rig.model.translating)
+    }
+
+    @Test func reopeningTheRecentShowsTheTranslation() async throws {
+        let (rig, _) = frenchRig()
+        await rig.transcribedTalk()
+        let id = try #require(rig.model.currentHistoryID)
+        await rig.model.translateTranscript()
+        rig.model.close()
+        rig.model.openRecent(id)
+        #expect(rig.model.transcript == "HELLO WORLD")
+        #expect(!rig.model.translated) // offered again, as Electron does for a reopened recent
+    }
+
+    @Test func aFailureShowsElectronsCopyAndKeepsTheText() async throws {
+        let (rig, translator) = frenchRig()
+        translator.handler = { _ in throw TranslationFailure.unsupportedLanguage }
+        await rig.transcribedTalk()
+        let id = try #require(rig.model.currentHistoryID)
+        await rig.model.translateTranscript()
+        #expect(rig.model.errorMessage == translationErrorMessage(TranslationFailure.unsupportedLanguage))
+        #expect(rig.model.transcript == "hello world")
+        #expect(rig.history.get(id)?.text == "hello world")
+        #expect(!rig.model.translating)
+        #expect(!rig.model.translated)
+        #expect(rig.model.toast == nil)
+    }
+
+    @Test func aShortAnswerIsAnErrorNotAPartialTranscript() async {
+        let (rig, translator) = frenchRig()
+        rig.engine.transcribeHandler.set({ _, _ in "un\n\ndeux" })
+        translator.handler = { _ in ["one"] }
+        await rig.transcribedTalk()
+        await rig.model.translateTranscript()
+        #expect(rig.model.errorMessage == translationErrorMessage(TranslationFailure.incomplete))
+        #expect(rig.model.transcript == "un\n\ndeux")
+    }
+
+    @Test func aCancelledTranslationShowsNoError() async {
+        let (rig, translator) = frenchRig()
+        translator.handler = { _ in throw CancellationError() }
+        await rig.transcribedTalk()
+        await rig.model.translateTranscript()
+        #expect(rig.model.errorMessage == nil)
+        #expect(rig.model.transcript == "hello world")
+        #expect(!rig.model.translating)
+    }
+
+    @Test func aPendingEditIsSavedAndTranslated() async throws {
+        let (rig, translator) = frenchRig()
+        await rig.transcribedTalk()
+        let id = try #require(rig.model.currentHistoryID)
+        rig.model.historySaveDelay = .seconds(60)
+        rig.model.editTranscript("bonjour")
+        await rig.model.translateTranscript()
+        #expect(translator.calls == [["bonjour"]])
+        #expect(rig.history.get(id)?.text == "BONJOUR")
+        // The old debounced write can't land later and undo the translation.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(rig.history.get(id)?.text == "BONJOUR")
+    }
+
+    @Test func nothingToTranslateDoesNothing() async {
+        let (rig, translator) = frenchRig()
+        rig.engine.transcribeHandler.set({ _, _ in "  \n\n " })
+        await rig.transcribedTalk()
+        await rig.model.translateTranscript()
+        #expect(translator.calls.isEmpty)
+        #expect(!rig.model.translating)
+    }
+
+    @Test func aTranscriptWithNoWordsIsLeftAlone() async {
+        let (rig, translator) = frenchRig()
+        rig.engine.transcribeHandler.set({ _, _ in "[BLANK_AUDIO]" })
+        await rig.transcribedTalk()
+        await rig.model.translateTranscript()
+        #expect(translator.calls.isEmpty)
+        #expect(rig.model.transcript == "[BLANK_AUDIO]")
+        #expect(!rig.model.translated)
+    }
+
+    @Test func translateIsIgnoredUnlessTranscribedOrWithoutATranslator() async {
+        let (rig, translator) = frenchRig()
+        await rig.loadTalk()
+        await rig.model.translateTranscript()
+        #expect(translator.calls.isEmpty)
+        rig.model.translator = nil
+        await rig.model.transcribe()
+        await rig.model.translateTranscript()
+        #expect(rig.model.transcript == "hello world")
+    }
+
+    @Test func oneTranslationAtATime() async {
+        let (rig, translator) = frenchRig()
+        let gate = Gate()
+        translator.handler = { await gate.wait(); return $0 }
+        await rig.transcribedTalk()
+        let run = Task { await rig.model.translateTranscript() }
+        await until("translating") { translator.calls.count == 1 }
+        #expect(rig.model.translating)
+        await rig.model.translateTranscript()
+        await settle()
+        #expect(translator.calls.count == 1)
+        await gate.open()
+        await run.value
+    }
+
+    @Test func noTranslationWhileSummarizingAndNoSummaryWhileTranslating() async {
+        let (rig, translator) = frenchRig(key: "sk-test")
+        let summaryGate = Gate()
+        rig.summarizer.handler.set({ _, kind in
+            await summaryGate.wait()
+            return Summary(kind: kind, overview: "o", topics: [], createdAt: 1)
+        })
+        await rig.transcribedTalk()
+        let summarizing = Task { await rig.model.summarize(.overview) }
+        await until("summarizing") { rig.model.summaryRunning == .overview }
+        await rig.model.translateTranscript()
+        #expect(translator.calls.isEmpty)
+        await summaryGate.open()
+        await summarizing.value
+
+        let gate = Gate()
+        translator.handler = { await gate.wait(); return $0 }
+        let translating = Task { await rig.model.translateTranscript() }
+        await until("translating") { rig.model.translating }
+        await rig.model.summarize(.notes)
+        #expect(rig.summarizer.calls.get.count == 1)
+        await gate.open()
+        await translating.value
+    }
+
+    /// Starts a translation held on a gate, does `change`, then lets it finish.
+    private func lateTranslation(_ change: (Rig) async throws -> Void) async throws -> (Rig, String) {
+        let (rig, translator) = frenchRig()
+        let gate = Gate()
+        translator.handler = { p in await gate.wait(); return p.map { "late \($0)" } }
+        await rig.transcribedTalk()
+        let id = try #require(rig.model.currentHistoryID)
+        let run = Task { await rig.model.translateTranscript() }
+        await until("translating") { rig.model.translating }
+        try await change(rig)
+        #expect(!rig.model.translating)
+        await gate.open()
+        await run.value
+        #expect(!rig.model.transcript.contains("late"))
+        #expect(rig.history.get(id)?.text == "hello world")
+        #expect(rig.model.errorMessage == nil)
+        #expect(rig.model.toast == nil)
+        #expect(!rig.model.translating)
+        return (rig, id)
+    }
+
+    @Test func lateTranslationAfterCloseIsDropped() async throws {
+        let (rig, _) = try await lateTranslation { $0.model.close() }
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.transcript == "")
+    }
+
+    @Test func lateTranslationAfterAnotherLoadIsDropped() async throws {
+        let (rig, _) = try await lateTranslation { rig in await rig.model.load(.file(rig.file("b.mp3"))) }
+        #expect(rig.model.media?.name == "b.mp3")
+        #expect(rig.model.transcript == "")
+    }
+
+    @Test func lateTranslationAfterOpeningARecentIsDropped() async throws {
+        var other = ""
+        let (rig, _) = try await lateTranslation { rig in
+            other = try #require(rig.history.add(name: "Other", fileName: "other", source: "/o.mp3", text: "autre"))
+            rig.model.openRecent(other)
+        }
+        #expect(rig.model.transcript == "autre")
+        #expect(rig.history.get(other)?.text == "autre")
+    }
+
+    @Test func cancelTranslationAtQuitDropsTheResult() async throws {
+        let (rig, _) = try await lateTranslation { $0.model.cancelTranslation() }
+        #expect(rig.model.transcript == "hello world")
+        #expect(rig.model.state == .transcribed)
+    }
+
+    @Test func aTranslationCanRunAgainAfterACancel() async throws {
+        let (rig, translator) = frenchRig()
+        let gate = Gate()
+        translator.handler = { p in await gate.wait(); return p }
+        await rig.transcribedTalk()
+        let first = Task { await rig.model.translateTranscript() }
+        await until("translating") { rig.model.translating }
+        rig.model.cancelTranslation()
+        translator.handler = { $0.map { $0.uppercased() } }
+        await rig.model.translateTranscript()
+        #expect(rig.model.transcript == "HELLO WORLD")
+        await gate.open()
+        await first.value
+        #expect(rig.model.transcript == "HELLO WORLD")
+        #expect(rig.model.translated)
+    }
+}

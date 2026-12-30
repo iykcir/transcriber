@@ -2,8 +2,11 @@ import Foundation
 
 // Pure decisions behind the main window's views, so they can be tested.
 
-/// Which transcript toolbar buttons show. Translate (Task 22) has no slot here yet.
+/// Which transcript toolbar buttons show, and whether they can be pressed.
 public struct ToolbarButtons: Equatable, Sendable {
+    public var showTranslate: Bool
+    public var translateEnabled: Bool
+    public var translateLabel: String
     public var showSummarize: Bool
     public var summarizeEnabled: Bool
     public var summarizeHelp: String
@@ -13,11 +16,18 @@ public struct ToolbarButtons: Equatable, Sendable {
 
 public let summarizeNeedsKeyHelp = "Add your Anthropic API key in Settings to summarize"
 
-public func toolbarButtons(state: AppState, summary: SummaryView) -> ToolbarButtons {
+/// Translate shows for a finished transcript that may not be English, until it's translated.
+/// One job runs at a time: Translate waits for a summary, Summarize for a translation.
+public func toolbarButtons(state: AppState, summary: SummaryView, settings: Settings,
+                           translating: Bool = false, translated: Bool = false,
+                           summarizing: Bool = false) -> ToolbarButtons {
     let commands = CommandAvailability(state: state, settingsOpen: false)
     return ToolbarButtons(
+        showTranslate: state == .transcribed && offersTranslation(settings: settings) && !translated,
+        translateEnabled: !translating && !summarizing,
+        translateLabel: translating ? translatingButtonLabel : translateButtonLabel,
         showSummarize: summary.showSummarizeButton,
-        summarizeEnabled: summary.summarizeEnabled,
+        summarizeEnabled: summary.summarizeEnabled && !translating,
         summarizeHelp: summary.summarizeEnabled ? "" : summarizeNeedsKeyHelp,
         copyEnabled: commands.copy,
         exportEnabled: commands.export)
