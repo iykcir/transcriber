@@ -48,16 +48,40 @@ private final class Box<T>: @unchecked Sendable {
         #expect(kill(p, 0) != 0)
     }
 
-    @Test func cancelBeforeLaunchDoesNotLaunch() async throws {
+    @Test func cancelBeforeLaunchDoesNotLaunch() async {
         let launched = Box(false)
         let task = Task {
-            try await Task.sleep(for: .milliseconds(100))
+            withUnsafeCurrentTask { $0?.cancel() }
             return try await runProcess(URL(fileURLWithPath: "/bin/echo"), ["x"],
                 onLaunch: { _ in launched.withValue { $0 = true } })
         }
-        task.cancel()
-        await #expect(throws: (any Error).self) { try await task.value }
+        await #expect(throws: CancellationError.self) { try await task.value }
         #expect(!launched.withValue { $0 })
+    }
+
+    @Test(.timeLimit(.minutes(1))) func slowCallbackLosesNothingAndStopsAtReturn() async throws {
+        let total = Box(0)
+        let returned = Box(false)
+        let lateCalls = Box(0)
+        let r = try await runProcess(URL(fileURLWithPath: "/bin/sh"), ["-c", "head -c 300000 /dev/zero"],
+            onStdout: { d in
+                if returned.withValue({ $0 }) { lateCalls.withValue { $0 += 1 } }
+                Thread.sleep(forTimeInterval: 0.5)
+                total.withValue { $0 += d.count }
+            })
+        returned.withValue { $0 = true }
+        try await Task.sleep(for: .seconds(1))
+        #expect(r.stdout.count == 300_000)
+        #expect(total.withValue { $0 } == 300_000)
+        #expect(lateCalls.withValue { $0 } == 0)
+    }
+
+    @Test func launchFailuresDoNotLeakDescriptors() async {
+        func fdCount() -> Int { (try? FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count) ?? 0 }
+        _ = try? await runProcess(URL(fileURLWithPath: "/nonexistent/tool"), [])
+        let before = fdCount()
+        for _ in 0..<50 { _ = try? await runProcess(URL(fileURLWithPath: "/nonexistent/tool"), []) }
+        #expect(fdCount() - before < 10)
     }
 
     @Test func missingExecutableThrows() async {

@@ -16,6 +16,8 @@ private final class RunState: @unchecked Sendable {
     private var stderr = Data()
     private var cancelled = false
     private var exited = false
+    private var exitedAt = Date.distantFuture
+    private var pending = 3  // stdout reader, stderr reader, process exit
     private var finished = false
     private var launched = false
 
@@ -27,7 +29,13 @@ private final class RunState: @unchecked Sendable {
 
     func collected() -> (Data, Data) { lock.withLock { (stdout, stderr) } }
 
-    func markExited() { lock.withLock { exited = true } }
+    func markExited() { lock.withLock { exited = true; exitedAt = Date() } }
+
+    /// When the process exited, or `.distantFuture` while it is still running.
+    var exitTime: Date { lock.withLock { exitedAt } }
+
+    /// Marks one of the three parts done; true for the caller that completes the last one.
+    func partDone() -> Bool { lock.withLock { pending -= 1; return pending == 0 } }
 
     /// Returns true exactly once; the caller then owns resuming the continuation.
     func claimFinish() -> Bool {
@@ -48,13 +56,9 @@ private final class RunState: @unchecked Sendable {
         }
     }
 
-    /// Tears down the pipes and resumes `cont` once, whichever of EOF, exit, timeout or launch failure comes first.
+    /// Resumes `cont` once.
     func finish(_ cont: CheckedContinuation<ProcessResult, Error>, error: Error? = nil) {
-        outPipe.fileHandleForReading.readabilityHandler = nil
-        errPipe.fileHandleForReading.readabilityHandler = nil
         guard claimFinish() else { return }
-        try? outPipe.fileHandleForReading.close()
-        try? errPipe.fileHandleForReading.close()
         if let error {
             cont.resume(throwing: error)
         } else if wasCancelled {
@@ -63,6 +67,47 @@ private final class RunState: @unchecked Sendable {
             let (o, e) = collected()
             cont.resume(returning: ProcessResult(status: process.terminationStatus, stdout: o, stderr: e))
         }
+    }
+
+    /// Closes both ends of both pipes; used when the process never ran.
+    func closePipes() {
+        for pipe in [outPipe, errPipe] {
+            try? pipe.fileHandleForReading.close()
+            try? pipe.fileHandleForWriting.close()
+        }
+    }
+
+    /// Reads one pipe to EOF on the calling (background) thread, delivering chunks serially.
+    /// If the process has exited and the pipe stays silent for 2 s (a grandchild holds it open), gives up.
+    func readAll(isStdout: Bool, collect: Bool, callback: (@Sendable (Data) -> Void)?) {
+        let handle = (isStdout ? outPipe : errPipe).fileHandleForReading
+        let fd = handle.fileDescriptor
+        var buf = [UInt8](repeating: 0, count: 65536)
+        var lastData = Date()
+        loop: while true {
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let r = poll(&pfd, 1, 100)
+            if r < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if r == 0 {
+                let since = max(lastData, exitTime)
+                if Date().timeIntervalSince(since) >= 2 { break }
+                continue
+            }
+            let n = buf.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if n < 0 {
+                if errno == EINTR || errno == EAGAIN { continue }
+                break
+            }
+            if n == 0 { break }
+            lastData = Date()
+            let data = Data(buf[0..<n])
+            if collect { append(data, toStdout: isStdout) }
+            callback?(data)
+        }
+        try? handle.close()
     }
 
     func cancel() {
@@ -104,43 +149,29 @@ public func runProcess(
             p.standardOutput = outPipe
             p.standardError = errPipe
 
-            // Leaves once per stream at EOF and once at termination; the continuation resumes after all three.
-            let group = DispatchGroup()
-            group.enter(); group.enter(); group.enter()
-
-            func attach(_ pipe: Pipe, isStdout: Bool, callback: (@Sendable (Data) -> Void)?) {
-                let collect = isStdout ? collectStdout : true
-                pipe.fileHandleForReading.readabilityHandler = { h in
-                    let data = h.availableData
-                    if data.isEmpty {
-                        h.readabilityHandler = nil
-                        group.leave()
-                        return
-                    }
-                    if collect { state.append(data, toStdout: isStdout) }
-                    callback?(data)
-                }
-            }
-            attach(outPipe, isStdout: true, callback: onStdout)
-            attach(errPipe, isStdout: false, callback: onStderr)
-
             p.terminationHandler = { _ in
                 state.markExited()
-                group.leave()
-                // Normally both pipes reach EOF promptly. A grandchild holding a pipe open must not hang us.
-                DispatchQueue.global().asyncAfter(deadline: .now() + 2) { state.finish(cont) }
+                if state.partDone() { state.finish(cont) }
             }
-            group.notify(queue: .global()) { state.finish(cont) }
 
             do {
                 if try state.launch() {
                     onLaunch?(p.processIdentifier)
+                    for (isStdout, callback) in [(true, onStdout), (false, onStderr)] {
+                        let collect = isStdout ? collectStdout : true
+                        DispatchQueue.global().async {
+                            state.readAll(isStdout: isStdout, collect: collect, callback: callback)
+                            if state.partDone() { state.finish(cont) }
+                        }
+                    }
                 } else {
                     p.terminationHandler = nil
+                    state.closePipes()
                     state.finish(cont, error: CancellationError())
                 }
             } catch {
                 p.terminationHandler = nil
+                state.closePipes()
                 state.finish(cont, error: error)
             }
         }
