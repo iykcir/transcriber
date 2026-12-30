@@ -151,10 +151,37 @@ import Testing
 
     @Test func playbackResumesInsideTheSelectionElseRestartsAtItsStart() {
         let r = TrimRange(start: 2, end: 8)
-        #expect(playbackStart(current: 5, in: r) == 5)
-        #expect(playbackStart(current: 1, in: r) == 2)
-        #expect(playbackStart(current: 8, in: r) == 2)
-        #expect(playbackStart(current: 7.97, in: r) == 2) // stopped at the end (within 0.05 s)
-        #expect(playbackStart(current: .nan, in: r) == 2)
+        #expect(playbackStart(current: 5, in: r, resumable: true) == 5)
+        #expect(playbackStart(current: 1, in: r, resumable: true) == 2)
+        #expect(playbackStart(current: 8, in: r, resumable: true) == 2)
+        #expect(playbackStart(current: 7.97, in: r, resumable: true) == 2) // stopped at the end (within 0.05 s)
+        #expect(playbackStart(current: .nan, in: r, resumable: true) == 2)
+    }
+
+    @Test func aPositionASnippetLeftIsNotAResumePoint() {
+        // The start handle's snippet stops at start + 0.6; Play must still start at the start.
+        let r = TrimRange(start: 2, end: 8)
+        #expect(playbackStart(current: 2.6, in: r, resumable: false) == 2)
+        #expect(playbackStart(current: 5, in: r, resumable: false) == 2)
+    }
+
+    @Test func aHandleMovesByTheDragTranslationFromWhereItWasGrabbed() {
+        // 800 pt for 12 s: 200 pt is 3 s.
+        #expect(handleDragTarget(grabbedAt: 4, translationX: 200, width: 800, duration: 12) == 7)
+        #expect(handleDragTarget(grabbedAt: 4, translationX: -200, width: 800, duration: 12) == 1)
+    }
+
+    @Test func aPressWithoutMovementDoesNotMoveTheHandle() {
+        // Grabbing the tab off-centre is a press with no translation: nothing moves or plays.
+        #expect(handleDragTarget(grabbedAt: 4, translationX: 0, width: 800, duration: 12) == nil)
+        #expect(handleDragTarget(grabbedAt: 4, translationX: 50, width: 0, duration: 12) == nil)
+        #expect(handleDragTarget(grabbedAt: 4, translationX: 50, width: 800, duration: .nan) == nil)
+    }
+
+    @Test func aFileShorterThanTheGapCannotBeTrimmed() {
+        #expect(normalizedTrim(start: 0.1, end: 0.2, duration: 0.3) == Trim(start: nil, end: nil))
+        #expect(normalizedTrim(start: 0.25, end: nil, duration: 0.3) == Trim(start: nil, end: nil))
+        #expect(normalizedTrim(start: nil, end: 0.1, duration: 0.3) == Trim(start: nil, end: nil))
+        #expect(trimLabel(start: 0.1, end: 0.2, duration: 0.3) == .hint)
     }
 }

@@ -75,6 +75,14 @@ public func normalizedTrim(start: Double?, end: Double?, duration: Double?) -> T
     return Trim(start: s > trimTolerance ? s : nil, end: e < d - trimTolerance ? e : nil)
 }
 
+/// Where a dragged handle goes: the time it was grabbed at, moved by the drag's translation.
+/// nil when there's no movement (a press, or grabbing the tab off-centre) or no usable size,
+/// so nothing moves, no trim is set and no snippet plays.
+public func handleDragTarget(grabbedAt t: Double, translationX dx: Double, width: Double, duration: Double) -> Double? {
+    guard dx != 0, dx.isFinite, width > 0, let d = usableDuration(duration) else { return nil }
+    return t + dx / width * d
+}
+
 /// The time under `x` in a waveform `width` points wide.
 public func trimTime(atX x: Double, width: Double, duration: Double) -> Double {
     guard let d = usableDuration(duration), width > 0, x.isFinite else { return 0 }
@@ -132,9 +140,9 @@ public func snippetWindow(for handle: TrimHandle, in r: TrimRange, duration: Dou
     return from...min(hi, from + snippetLength)
 }
 
-/// Play resumes where it paused if that is inside the selection; otherwise (or once it has
-/// stopped at the end) it starts over at the selection's start.
-public func playbackStart(current: Double, in r: TrimRange) -> Double {
-    guard current.isFinite, current >= r.start, current < r.end - trimTolerance else { return r.start }
+/// Play resumes where selection playback paused (`resumable`) if that is inside the selection;
+/// otherwise, after a snippet or once it has stopped at the end, it starts over at the start.
+public func playbackStart(current: Double, in r: TrimRange, resumable: Bool) -> Double {
+    guard resumable, current.isFinite, current >= r.start, current < r.end - trimTolerance else { return r.start }
     return current
 }

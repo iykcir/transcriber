@@ -32,7 +32,16 @@ private struct TranscriptEditor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let textView = FileDropTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        // Sized to the scroll view's content area (Apple's recipe for a scrolling text view): the
+        // width autoresizing keeps any initial difference, so a wider text view laid lines out
+        // past the visible edge.
+        let contentSize = scroll.contentSize
+        let textView = FileDropTextView(frame: NSRect(origin: .zero, size: contentSize))
+        textView.minSize = NSSize(width: 0, height: contentSize.height)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.delegate = context.coordinator
         textView.isRichText = false
         textView.allowsUndo = true
@@ -43,12 +52,9 @@ private struct TranscriptEditor: NSViewRepresentable {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         textView.textContainer?.widthTracksTextView = true
-        textView.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.containerSize = NSSize(width: contentSize.width, height: CGFloat.greatestFiniteMagnitude)
         textView.setAccessibilityLabel("Transcript")
         textView.string = text
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
         scroll.documentView = textView
         return scroll
     }

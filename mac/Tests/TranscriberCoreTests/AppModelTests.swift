@@ -388,6 +388,16 @@ private func settle() async {
         await run.value
     }
 
+    @Test func setTrimInAFileShorterThanTheGapKeepsTheWholeFile() async {
+        let rig = Rig()
+        rig.engine.waveformHandler.set({ s in
+            switch s { case .file(let u), .remote(let u): return (Waveform(peaks: [0.5], duration: 0.3), u) }
+        })
+        await rig.loadTalk()
+        rig.model.setTrim(start: 0.1, end: 0.2)
+        #expect(rig.model.start == nil && rig.model.end == nil)
+    }
+
     @Test func setTrimIsIgnoredWithoutAWaveform() async {
         let rig = Rig()
         rig.engine.waveformHandler.set({ _ in throw URLError(.cannotDecodeContentData) })

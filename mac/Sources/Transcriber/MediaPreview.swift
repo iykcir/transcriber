@@ -46,6 +46,11 @@ final class PreviewPlayer {
     /// The boundary observer that pauses at the selection's or snippet's end.
     @ObservationIgnored private var stopObserver: Any?
     @ObservationIgnored private var playingSelection = false
+    /// Whether the current position was reached by selection playback, so Play resumes there.
+    /// A snippet's stop point is not a resume point.
+    @ObservationIgnored private var resumable = false
+    /// Bumped by every play and pause, so a seek that finishes late doesn't start playback.
+    @ObservationIgnored private var playRequest = 0
 
     func load(_ url: URL?) {
         guard url != self.url else { return }
@@ -76,12 +81,14 @@ final class PreviewPlayer {
         url = nil
         isPlaying = false
         playingSelection = false
+        resumable = false
     }
 
     /// Plays the selection from where it paused (or its start), or pauses.
     func togglePlay(_ selection: TrimRange) {
         guard let player, player.currentItem != nil else { return }
         if player.timeControlStatus != .paused {
+            playRequest += 1
             player.pause()
             return
         }
@@ -90,8 +97,10 @@ final class PreviewPlayer {
         if let itemEnd = seconds(player.currentItem?.duration) {
             range.end = max(range.start, min(range.end, itemEnd))
         }
-        play(from: playbackStart(current: player.currentTime().seconds, in: range), until: selection.end)
+        let from = playbackStart(current: player.currentTime().seconds, in: range, resumable: resumable)
+        play(from: from, until: selection.end)
         playingSelection = true
+        resumable = true
     }
 
     /// Plays `window` once, as a handle is dragged.
@@ -99,6 +108,7 @@ final class PreviewPlayer {
         guard player?.currentItem != nil else { return }
         play(from: window.lowerBound, until: window.upperBound)
         playingSelection = false
+        resumable = false
     }
 
     /// Moves the stop point when the selection changes during selection playback.
@@ -111,13 +121,22 @@ final class PreviewPlayer {
         }
     }
 
+    /// Seeks, then sets the stop and plays once the seek lands: arming the stop first could let
+    /// the old position cross it and cut the snippet off before it plays.
     private func play(from start: Double, until stop: Double) {
         guard let player else { return }
-        setStop(at: stop)
+        removeStopObserver()
+        playRequest += 1
+        let request = playRequest, generation = self.generation
         let tolerance = CMTime(seconds: 0.02, preferredTimescale: 600)
         player.seek(to: CMTime(seconds: start, preferredTimescale: 600),
-                    toleranceBefore: tolerance, toleranceAfter: tolerance)
-        player.play()
+                    toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
+            Task { @MainActor in
+                guard finished, let self, self.generation == generation, self.playRequest == request else { return }
+                self.setStop(at: stop)
+                self.player?.play()
+            }
+        }
     }
 
     private func setStop(at time: Double) {

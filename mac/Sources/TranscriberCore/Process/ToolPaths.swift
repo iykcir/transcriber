@@ -15,8 +15,8 @@ public struct ToolPaths: Sendable {
     }
 
     /// The tools in the directory named by `$TRANSCRIBER_HELPERS` (tests, `swift run`).
-    public static func fromEnvironment() -> ToolPaths? {
-        guard let dir = ProcessInfo.processInfo.environment["TRANSCRIBER_HELPERS"], !dir.isEmpty else { return nil }
+    public static func fromEnvironment(_ env: [String: String] = ProcessInfo.processInfo.environment) -> ToolPaths? {
+        guard let dir = env["TRANSCRIBER_HELPERS"], !dir.isEmpty else { return nil }
         return ToolPaths(helpersDir: URL(fileURLWithPath: dir, isDirectory: true))
     }
 }

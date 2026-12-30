@@ -8,6 +8,11 @@ struct WaveformTrimView: View {
     let preview: PreviewPlayer
     /// The handle position the last snippet played from, so a drag that doesn't move it stays quiet.
     @State private var snippetFrom: Double?
+    /// The handle's time when the current drag began; the drag's translation moves it from there.
+    @State private var grabbedAt: Double?
+    /// Drawn on top, so two handles pushed together can always be pulled apart again.
+    @State private var lastDragged: TrimHandle = .end
+    @Environment(\.colorScheme) private var colorScheme
 
     private var duration: Double? { usableDuration(model.media?.waveform?.duration) }
     private var range: TrimRange { resolvedTrim(start: model.start, end: model.end, duration: duration ?? 0) }
@@ -15,6 +20,8 @@ struct WaveformTrimView: View {
     private var folded: Bool { model.state == .transcribed }
     private var running: Bool { model.state == .transcribing }
     private var handlesEnabled: Bool { model.state == .loaded && duration != nil }
+    /// Electron's --accent-soft: 0.14 in light mode, 0.22 in dark.
+    private var accentSoft: Color { .accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14) }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -80,8 +87,8 @@ struct WaveformTrimView: View {
         }
     }
 
-    private func band(from x0: Double, to x1: Double, fill: Color = .accentColor.opacity(0.14)) -> some View {
-        fill.frame(width: max(0, x1 - x0)).offset(x: x0)
+    private func band(from x0: Double, to x1: Double, fill: Color? = nil) -> some View {
+        (fill ?? accentSoft).frame(width: max(0, x1 - x0)).offset(x: x0)
     }
 
     private func handle(_ which: TrimHandle, x: Double, width: Double, height: Double) -> some View {
@@ -90,9 +97,13 @@ struct WaveformTrimView: View {
             .frame(width: 18, height: height + 6)
             .contentShape(Rectangle())
             .position(x: x, y: height / 2)
+            .zIndex(which == lastDragged ? 1 : 0)
             .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(waveformSpace))
-                .onChanged { drag(which, toX: $0.location.x, width: width) }
-                .onEnded { _ in snippetFrom = nil })
+                .onChanged { drag(which, translationX: $0.translation.width, width: width) }
+                .onEnded { _ in
+                    snippetFrom = nil
+                    grabbedAt = nil
+                })
             .pointerStyle(.columnResize)
             .opacity(running ? 0.5 : 1)
             .allowsHitTesting(handlesEnabled)
@@ -134,9 +145,17 @@ struct WaveformTrimView: View {
         .padding(.leading, 34) // line the times up with the waveform, not the play button
     }
 
-    private func drag(_ which: TrimHandle, toX x: Double, width: Double) {
+    /// Moves the handle by the drag's translation from where it was grabbed, so a press, or
+    /// grabbing the tab off-centre, moves nothing (Electron moves only on mousemove).
+    private func drag(_ which: TrimHandle, translationX dx: Double, width: Double) {
         guard handlesEnabled, let d = duration else { return }
-        move(which, to: trimTime(atX: x, width: width, duration: d))
+        if grabbedAt == nil {
+            grabbedAt = which == .start ? range.start : range.end
+            lastDragged = which
+        }
+        guard let grab = grabbedAt,
+              let t = handleDragTarget(grabbedAt: grab, translationX: dx, width: width, duration: d) else { return }
+        move(which, to: t)
     }
 
     /// Moves a handle and plays a snippet from where it lands.
