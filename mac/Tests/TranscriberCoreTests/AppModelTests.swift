@@ -928,15 +928,61 @@ private func settle() async {
         #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
     }
 
-    @Test func anInterruptionShowsTheBannerAndReturnsToEmpty() async throws {
+    @Test func anInterruptionAfterSamplesLoadsWhatWasRecorded() async throws {
         let rig = Rig()
         await rig.model.startRecording(.systemAudio)
         let recorder = try #require(rig.recorders.first)
         recorder.onInterrupted?(RecordingError.captureFailed("The stream stopped"))
-        await until("interruption handled") { rig.model.state == .empty }
+        await until("loaded") { rig.model.state == .loaded }
+        #expect(recorder.ended == 1 && recorder.discarded == 0)
+        #expect(rig.model.media?.source == .file(recorder.fileURL))
+        #expect(rig.model.errorMessage == nil)
+        #expect(FileManager.default.fileExists(atPath: recorder.fileURL.path))
+        // The timer stopped with the stream.
+        let reads = recorder.elapsedReads
+        await settle()
+        #expect(recorder.elapsedReads == reads)
+    }
+
+    @Test func anInterruptionWithNothingRecordedShowsTheErrorAndCleansUp() async throws {
+        let rig = Rig()
+        rig.configureRecorder = { $0.endReturnsNil = true }
+        await rig.model.startRecording(.systemAudio)
+        let recorder = try #require(rig.recorders.first)
+        recorder.onInterrupted?(RecordingError.captureFailed("The stream stopped"))
+        await until("empty") { rig.model.state == .empty }
+        #expect(recorder.ended == 1)
         #expect(rig.model.errorMessage == "Could not capture system audio: The stream stopped")
-        await until("discarded") { recorder.discarded == 1 }
         #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+        #expect(rig.model.recordingPanel == nil)
+    }
+
+    @Test func aWriterFailureInterruptionShowsTheWritersError() async throws {
+        let rig = Rig()
+        rig.configureRecorder = { $0.endError = RecordingError.captureFailed("The writer failed") }
+        await rig.model.startRecording(.systemAudio)
+        let recorder = try #require(rig.recorders.first)
+        recorder.onInterrupted?(RecordingError.captureFailed("The writer failed"))
+        await until("empty") { rig.model.state == .empty }
+        #expect(rig.model.errorMessage == "Could not capture system audio: The writer failed")
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+    }
+
+    @Test func anInterruptionWhileStoppingIsIgnored() async throws {
+        let rig = Rig()
+        let gate = Gate()
+        rig.configureRecorder = { $0.endGate = gate }
+        await rig.model.startRecording(.microphone)
+        let recorder = try #require(rig.recorders.first)
+        let stop = Task { await rig.model.stopRecording() }
+        await until("ending") { recorder.ended == 1 }
+        recorder.onInterrupted?(RecordingError.micFailed("encode"))
+        await settle()
+        #expect(recorder.ended == 1)
+        await gate.open()
+        await stop.value
+        #expect(rig.model.state == .loaded)
+        #expect(rig.model.errorMessage == nil)
     }
 
     @Test func aStaleStartFailureAfterCancelAndNewMediaIsIgnored() async throws {

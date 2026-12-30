@@ -80,6 +80,51 @@ import Testing
     }
 }
 
+// MARK: Microphone access
+
+@MainActor
+private final class FakeAuthorizer: MicAuthorizing {
+    var status: MicAccess
+    let grants: Bool
+    private(set) var requests = 0
+    init(_ status: MicAccess, grants: Bool = true) {
+        self.status = status
+        self.grants = grants
+    }
+    func requestAccess() async -> Bool {
+        requests += 1
+        status = grants ? .authorized : .denied
+        return grants
+    }
+}
+
+@MainActor
+@Suite struct MicAccessTests {
+    @Test func authorizedGoesAheadWithoutAsking() async throws {
+        let auth = FakeAuthorizer(.authorized)
+        try await ensureMicAccess(auth)
+        #expect(auth.requests == 0)
+    }
+
+    @Test func deniedOrRestrictedFailsWithoutAsking() async {
+        for status in [MicAccess.denied, .restricted] {
+            let auth = FakeAuthorizer(status)
+            await #expect(throws: RecordingError.micDenied) { try await ensureMicAccess(auth) }
+            #expect(auth.requests == 0)
+        }
+    }
+
+    @Test func undecidedAsksAndWaitsForTheAnswer() async throws {
+        let yes = FakeAuthorizer(.notDetermined, grants: true)
+        try await ensureMicAccess(yes)
+        #expect(yes.requests == 1)
+
+        let no = FakeAuthorizer(.notDetermined, grants: false)
+        await #expect(throws: RecordingError.micDenied) { try await ensureMicAccess(no) }
+        #expect(no.requests == 1)
+    }
+}
+
 // MARK: Watchdog
 
 /// A sleep that only returns once `fire()` is called (or throws when its task is cancelled).

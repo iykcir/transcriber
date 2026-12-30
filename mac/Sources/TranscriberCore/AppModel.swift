@@ -17,7 +17,7 @@ let summaryCollapsedKey = "summaryCollapsed"
 public final class AppModel {
     // MARK: Media and transcript state
 
-    public internal(set) var state: AppState = .empty
+    public private(set) var state: AppState = .empty
     public private(set) var media: LoadedMedia?
     /// The trim selection; nil when it starts at 0 / runs to the end. Set with `setTrim`.
     public private(set) var start: Double?
@@ -286,11 +286,17 @@ public final class AppModel {
     /// The recorded file, or nil when the recording was cancelled or failed.
     public func finishRecording(_ file: URL?) async {
         guard state == .recording else { return }
+        endRecordingState()
+        if let file { await load(.file(file)) }
+    }
+
+    /// Leaves the recording state for the empty drop zone (finish, cancel, abandon).
+    func endRecordingState() {
+        guard state == .recording else { return }
         recordingSource = nil
         recordingElapsed = 0
         state = .empty
         refreshRecents()
-        if let file { await load(.file(file)) }
     }
 
     // MARK: Trimming

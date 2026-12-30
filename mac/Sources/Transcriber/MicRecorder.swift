@@ -3,17 +3,23 @@ import TranscriberCore
 
 /// Records the default microphone to AAC `.m4a` with AVAudioRecorder.
 ///
-/// Permission: denied or restricted access fails at once with the denied copy. When access was
-/// never decided, recording starts and macOS shows its own prompt; if the person denies it
-/// meanwhile, the file is silence, so `end()` checks again and reports the denial instead.
+/// Permission: `begin()` asks first when access was never decided and waits for the answer,
+/// as Electron's getUserMedia does; denied or restricted access fails with the denied copy.
+/// An encoder error mid-recording keeps what was recorded when the file is readable.
 @MainActor
 final class MicRecorder: NSObject {
     let fileURL: URL
     var onInterrupted: ((Error) -> Void)?
     private var recorder: AVAudioRecorder?
+    private let authorizer: MicAuthorizing
+    /// Set by cancel, so a begin still waiting on the permission prompt gives up.
+    private var cancelled = false
+    /// The encoder reported an error: the file may be unusable.
+    private var encodeFailed = false
 
-    init(fileURL: URL) {
+    init(fileURL: URL, authorizer: MicAuthorizing = SystemMicAuthorizer()) {
         self.fileURL = fileURL
+        self.authorizer = authorizer
     }
 
     /// Seconds recorded, from the recorder's own clock.
@@ -54,6 +60,7 @@ final class MicRecorder: NSObject {
 
     /// Stops and deletes the file.
     func cancel() {
+        cancelled = true
         recorder?.stop()
         recorder?.deleteRecording()
         recorder = nil
@@ -73,23 +80,55 @@ extension MicRecorder: AVAudioRecorderDelegate {
         let message = error?.localizedDescription ?? "The recording failed."
         Task { @MainActor in
             guard self.recorder != nil else { return }
+            self.encodeFailed = true
             self.onInterrupted?(RecordingError.micFailed(message))
         }
     }
 }
 
 extension MicRecorder: AudioRecording {
-    func begin() async throws { try start() }
+    func begin() async throws {
+        try await ensureMicAccess(authorizer)
+        if cancelled { throw CancellationError() }
+        try start()
+    }
 
+    /// The file, or nil when an encoder error left nothing readable.
     func end() async throws -> URL? {
         let url = stop()
         if Self.accessDenied {
             try? FileManager.default.removeItem(at: url)
             throw RecordingError.micDenied
         }
+        if encodeFailed && !Self.hasAudio(url) {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
         return url
+    }
+
+    private static func hasAudio(_ url: URL) -> Bool {
+        guard let file = try? AVAudioFile(forReading: url) else { return false }
+        return file.length > 0
     }
 
     func discard() async { cancel() }
     func abandon() { cancel() }
+}
+
+/// The real microphone permission.
+@MainActor
+final class SystemMicAuthorizer: MicAuthorizing {
+    var status: MicAccess {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: .authorized
+        case .denied: .denied
+        case .restricted: .restricted
+        default: .notDetermined
+        }
+    }
+
+    func requestAccess() async -> Bool {
+        await AVCaptureDevice.requestAccess(for: .audio)
+    }
 }

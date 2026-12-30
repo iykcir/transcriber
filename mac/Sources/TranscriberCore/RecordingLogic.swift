@@ -93,3 +93,27 @@ public func recordingPanel(state: AppState, source: RecordingSource?, elapsed: T
 public func showsRecordButtons(_ state: AppState) -> Bool {
     state == .empty
 }
+
+// MARK: Microphone access
+
+public enum MicAccess: Sendable { case notDetermined, denied, restricted, authorized }
+
+/// The microphone permission; the app wraps AVCaptureDevice.
+@MainActor
+public protocol MicAuthorizing: AnyObject {
+    var status: MicAccess { get }
+    /// Shows the system prompt and returns the answer.
+    func requestAccess() async -> Bool
+}
+
+/// Like Electron's getUserMedia: an undecided permission is asked for and the answer awaited
+/// before recording; a denial fails with the denied copy.
+@MainActor
+public func ensureMicAccess(_ auth: MicAuthorizing) async throws {
+    switch auth.status {
+    case .authorized: return
+    case .denied, .restricted: throw RecordingError.micDenied
+    case .notDetermined:
+        guard await auth.requestAccess() else { throw RecordingError.micDenied }
+    }
+}

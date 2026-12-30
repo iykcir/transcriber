@@ -13,6 +13,9 @@ import TranscriberCore
 /// and a new grant applies only after relaunch, as the copy says ("then reopen the app").
 /// With Screen Recording allowed but System Audio Recording denied the stream starts and
 /// delivers no audio, so no sample within 3 s fails with the system-audio denied copy.
+/// A stream that stops by itself (the menu-bar Stop Sharing control, a display going away)
+/// or a writer failure is reported through `onInterrupted`; AppModel then calls `end()`,
+/// which keeps what was written, or throws the writer's error.
 @MainActor
 final class SystemAudioRecorder {
     let fileURL: URL
@@ -173,7 +176,9 @@ extension SystemAudioRecorder: AudioRecording {
 
     func end() async throws -> URL? {
         if let url = await stop() { return url }
-        if let failure { throw RecordingError.captureFailed(failure.localizedDescription) }
+        if let failure {
+            throw failure as? RecordingError ?? RecordingError.captureFailed(failure.localizedDescription)
+        }
         return nil
     }
 
