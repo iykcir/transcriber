@@ -595,6 +595,45 @@ private func settle() async {
         #expect(rig.model.summaryShown == .notes)
     }
 
+    @Test func openRecentWithBothKindsRestoresBothAndSwitchingMakesNoRequest() async throws {
+        let rig = Rig(key: "sk-test")
+        let id = try #require(rig.history.add(name: "Talk", fileName: "talk", source: "/talk.mp3", text: "saved"))
+        let ov = Summary(kind: .overview, overview: "ov", topics: [], createdAt: 1)
+        let nt = Summary(kind: .notes, overview: "nt", topics: [SummaryTopic(title: "A", startSec: 65, points: ["p1"])], createdAt: 2)
+        rig.history.updateSummary(id, kind: .overview, summary: ov)
+        rig.history.updateSummary(id, kind: .notes, summary: nt)
+        rig.model.openRecent(id)
+        #expect(rig.model.summaries.overview == ov)
+        #expect(rig.model.summaries.notes == nt)
+        rig.model.chooseSummaryKind(.notes)
+        #expect(rig.model.summaryCard.card == .summary)
+        // Export Markdown on Notes: the Notes section with nested points.
+        let md = exportMarkdown(rig.model.transcript, title: "Talk", date: Date(timeIntervalSince1970: 0),
+                                summary: exportSummary(rig.model.summaries, shown: rig.model.summaryShown))
+        #expect(md.contains("## Notes\n\nnt\n\n- **1:05** A\n  - p1\n"))
+        rig.model.chooseSummaryKind(.overview)
+        #expect(rig.model.summaryCard.card == .summary)
+        #expect(rig.summarizer.calls.get.isEmpty)
+    }
+
+    @Test func removingTheKeyKeepsBothKindsReadOnly() async throws {
+        let rig = Rig(key: "sk-test")
+        let id = try #require(rig.history.add(name: "Talk", fileName: "talk", source: "/talk.mp3", text: "saved"))
+        rig.history.updateSummary(id, kind: .overview, summary: Summary(kind: .overview, overview: "ov", topics: [], createdAt: 1))
+        rig.history.updateSummary(id, kind: .notes, summary: Summary(kind: .notes, overview: "nt", topics: [], createdAt: 2))
+        rig.model.openRecent(id)
+        rig.model.removeAPIKey()
+        for kind in [SummaryKind.overview, .notes] {
+            rig.model.chooseSummaryKind(kind)
+            let card = rig.model.summaryCard
+            #expect(card.card == .summary)
+            #expect(card.canRegenerate == false)
+            #expect(card.canMake == false)
+        }
+        #expect(rig.model.summaries.overview?.overview == "ov")
+        #expect(rig.model.summaries.notes?.overview == "nt")
+    }
+
     @Test func removeRecentRemovesIt() async throws {
         let rig = Rig()
         await rig.transcribedTalk()

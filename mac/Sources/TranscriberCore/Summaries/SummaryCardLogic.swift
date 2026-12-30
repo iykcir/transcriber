@@ -4,16 +4,10 @@ public func otherKind(_ k: SummaryKind) -> SummaryKind {
     k == .notes ? .overview : .notes
 }
 
-/// Keys the Overview | Notes switch answers while it has focus.
-public enum SummaryPickerKey: Sendable { case left, right, up, down, home, end }
-
-/// The kind a key picks: with two kinds every arrow flips; Home and End pick the ends.
-public func summaryKind(afterKey key: SummaryPickerKey, shown: SummaryKind) -> SummaryKind {
-    switch key {
-    case .left, .right, .up, .down: otherKind(shown)
-    case .home: .overview
-    case .end: .notes
-    }
+/// The tallest the whole card may be: 40% of the column it sits in (Electron's `max-height: 40%`),
+/// so the transcript keeps the rest. An unusable column height gives 0.
+public func summaryCardMaxHeight(column: Double) -> Double {
+    column.isFinite && column > 0 ? column * 0.4 : 0
 }
 
 private func kindWord(_ k: SummaryKind) -> String { k == .notes ? "notes" : "overview" }

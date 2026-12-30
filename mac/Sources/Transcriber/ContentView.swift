@@ -6,6 +6,7 @@ import TranscriberCore
 struct ContentView: View {
     @Bindable var model: AppModel
     @State private var dropTargeted = false
+    @State private var columnHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 12) {
@@ -35,7 +36,7 @@ struct ContentView: View {
                 }
                 if model.state == .transcribed {
                     TranscriptToolbar(model: model)
-                    SummaryCard(model: model)
+                    SummaryCard(model: model, columnHeight: columnHeight)
                     TranscriptView(model: model)
                 }
                 if model.state == .loaded || model.state == .resolving { Spacer(minLength: 0) }
@@ -43,6 +44,7 @@ struct ContentView: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height - 40 } action: { columnHeight = $0 }
         // The model refuses (with a toast) while recording or transcribing.
         .dropDestination(for: URL.self, action: { urls, _ in
             guard let url = droppedFileURL(from: urls) else { return false }

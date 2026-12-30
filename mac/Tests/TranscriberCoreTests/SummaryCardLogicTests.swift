@@ -23,13 +23,12 @@ private func auto(
         #expect(otherKind(.notes) == .overview)
     }
 
-    @Test func pickerKeysFlipBetweenTheKindsAndHomeEndPickTheEnds() {
-        for key in [SummaryPickerKey.left, .right, .up, .down] {
-            #expect(summaryKind(afterKey: key, shown: .overview) == .notes)
-            #expect(summaryKind(afterKey: key, shown: .notes) == .overview)
-        }
-        #expect(summaryKind(afterKey: .home, shown: .notes) == .overview)
-        #expect(summaryKind(afterKey: .end, shown: .overview) == .notes)
+    @Test func cardIsCappedAtFortyPercentOfTheColumn() {
+        #expect(summaryCardMaxHeight(column: 500) == 200)
+        #expect(summaryCardMaxHeight(column: 0) == 0)
+        #expect(summaryCardMaxHeight(column: -10) == 0)
+        #expect(summaryCardMaxHeight(column: .nan) == 0)
+        #expect(summaryCardMaxHeight(column: .infinity) == 0)
     }
 
     @Test func cardCopyNamesTheKind() {
@@ -44,6 +43,7 @@ private func auto(
         #expect(summaryWaitTitle(blockedBy: nil) == "")
         #expect(summaryRegenTitle(blockedBy: nil) == "Summarize again")
         #expect(summaryRegenTitle(blockedBy: .notes) == "Wait for the notes to finish")
+        #expect(summaryRegenTitle(blockedBy: .overview) == "Wait for the overview to finish")
     }
 
     @Test func pickSummaryKindFollowsTheOpenRules() {

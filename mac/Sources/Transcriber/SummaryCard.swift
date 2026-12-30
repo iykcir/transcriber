@@ -5,11 +5,14 @@ import TranscriberCore
 /// summaries. Port of `renderSummary` and the card's CSS in the Electron app.
 struct SummaryCard: View {
     let model: AppModel
+    /// The height of the column the card sits in; the card takes at most 40% of it.
+    let columnHeight: CGFloat
 
     var body: some View {
         SummaryCardContent(
             view: model.summaryCard, summary: model.summaries[model.summaryShown],
             shown: model.summaryShown, collapsed: model.summaryCollapsed,
+            maxHeight: summaryCardMaxHeight(column: columnHeight),
             actions: SummaryCardActions(
                 toggleCollapsed: { model.toggleSummaryCollapsed() },
                 choose: { model.chooseSummaryKind($0) },
@@ -19,24 +22,23 @@ struct SummaryCard: View {
 }
 
 struct SummaryCardActions {
-    var toggleCollapsed: () -> Void = {}
-    var choose: (SummaryKind) -> Void = { _ in }
-    var make: (SummaryKind) -> Void = { _ in }
-    var cancel: () -> Void = {}
+    var toggleCollapsed: @MainActor @Sendable () -> Void = {}
+    var choose: @MainActor @Sendable (SummaryKind) -> Void = { _ in }
+    var make: @MainActor @Sendable (SummaryKind) -> Void = { _ in }
+    var cancel: @MainActor @Sendable () -> Void = {}
 }
-
-/// Electron caps the card at 40% of the window and scrolls it as a whole, header kept in reach.
-/// Here the header stays outside the scroll view and the body scrolls under this cap.
-private let bodyMaxHeight: CGFloat = 260
 
 struct SummaryCardContent: View {
     let view: SummaryView
     let summary: Summary?
     let shown: SummaryKind
     let collapsed: Bool
+    /// The cap for the whole card, header included; the body scrolls beneath it.
+    var maxHeight: CGFloat = .infinity
     var actions = SummaryCardActions()
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var bodyHeight: CGFloat = 0
 
     var body: some View {
         if view.card != .hidden {
@@ -46,6 +48,7 @@ struct SummaryCardContent: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxHeight: maxHeight)
             .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.1)))
             .frame(maxWidth: readingWidth)
@@ -60,7 +63,7 @@ struct SummaryCardContent: View {
             Button(action: actions.toggleCollapsed) {
                 HStack(spacing: 4) {
                     Text("Summary").font(.system(size: 12, weight: .semibold))
-                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                    Text("▾").font(.system(size: 14))
                         .rotationEffect(.degrees(collapsed ? -90 : 0))
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: collapsed)
                 }
@@ -74,30 +77,30 @@ struct SummaryCardContent: View {
             KindPicker(shown: shown, choose: actions.choose).padding(.leading, 8)
             Spacer(minLength: 0)
             if view.canRegenerate {
-                Button { actions.make(shown) } label: { Text("⟳").font(.system(size: 18)) }
+                Button { actions.make(shown) } label: { Text("⟳").font(.system(size: 16)) }
                     .buttonStyle(.plain)
                     .padding(.horizontal, 6)
                     .disabled(view.blockedBy != nil)
-                    .help(summaryRegenTitle(blockedBy: view.blockedBy))
+                    .tooltip(summaryRegenTitle(blockedBy: view.blockedBy))
                     .accessibilityLabel("Summarize again")
             }
         }
     }
 
-    /// Short content sits as is; content taller than the cap scrolls under the header.
+    /// One scroll view whatever the height, so crossing the cap never swaps the view tree (which
+    /// would reset the scroll position and the text selection). It is as tall as its content, and
+    /// the card's cap squeezes it when that doesn't fit.
     private var cardBody: some View {
-        ViewThatFits(in: .vertical) {
-            styledContent
-            ScrollView { styledContent }.scrollBounceBehavior(.basedOnSize)
+        ScrollView {
+            content
+                .font(.system(size: 13))
+                .lineSpacing(4) // line-height 1.5
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 }
         }
-        .frame(maxHeight: bodyMaxHeight)
-    }
-
-    private var styledContent: some View {
-        content
-            .font(.system(size: 13))
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(minHeight: 0, maxHeight: bodyHeight > 0 ? bodyHeight : .infinity)
     }
 
     @ViewBuilder private var content: some View {
@@ -114,7 +117,7 @@ struct SummaryCardContent: View {
                     if view.canMake {
                         linkButton(summaryMakeLabel(shown)) { actions.make(shown) }
                             .disabled(view.blockedBy != nil)
-                            .help(summaryWaitTitle(blockedBy: view.blockedBy))
+                            .tooltip(summaryWaitTitle(blockedBy: view.blockedBy))
                     }
                 }
             case .hidden:
@@ -144,7 +147,7 @@ struct SummaryCardContent: View {
                 Text(view.errorText).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                 linkButton("Retry") { actions.make(shown) }
                     .disabled(view.blockedBy != nil)
-                    .help(summaryWaitTitle(blockedBy: view.blockedBy))
+                    .tooltip(summaryWaitTitle(blockedBy: view.blockedBy))
             }
         }
     }
@@ -183,54 +186,27 @@ private struct TopicRow: View {
     }
 }
 
-/// The Overview | Notes switch. One Tab stop; ←/→/↑/↓ flip and Home/End pick the ends, handled
-/// only while the switch itself has focus, so they never reach the transcript editor's caret.
+/// The Overview | Notes switch: a native segmented control, so it is one radio group with one
+/// Tab stop and the arrow keys move it while it has focus (never the transcript's caret).
 private struct KindPicker: View {
     let shown: SummaryKind
-    let choose: (SummaryKind) -> Void
-    @FocusState private var focused: Bool
+    let choose: @MainActor @Sendable (SummaryKind) -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
-            segment("Overview", .overview)
-            segment("Notes", .notes)
+        Picker("Summary kind", selection: Binding(get: { shown }, set: choose)) {
+            Text("Overview").tag(SummaryKind.overview)
+            Text("Notes").tag(SummaryKind.notes)
         }
-        .padding(2)
-        .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
-        .focusable()
-        .focused($focused)
-        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .home, .end]) { press in
-            guard focused else { return .ignored }
-            let key: SummaryPickerKey = switch press.key {
-            case .leftArrow: .left
-            case .rightArrow: .right
-            case .upArrow: .up
-            case .downArrow: .down
-            case .home: .home
-            default: .end
-            }
-            choose(summaryKind(afterKey: key, shown: shown))
-            return .handled
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Summary kind")
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
     }
+}
 
-    private func segment(_ title: String, _ kind: SummaryKind) -> some View {
-        let selected = shown == kind
-        return Button { choose(kind) } label: {
-            Text(title).font(.system(size: 11))
-                .foregroundStyle(selected ? .primary : .secondary)
-                .padding(.horizontal, 8).padding(.vertical, 1)
-                .background {
-                    if selected {
-                        RoundedRectangle(cornerRadius: 5).fill(.background)
-                            .shadow(color: .black.opacity(0.12), radius: 1, y: 1)
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+private extension View {
+    /// `.help` on the enclosing container: SwiftUI doesn't reliably show it on a disabled Button.
+    @ViewBuilder func tooltip(_ text: String) -> some View {
+        if text.isEmpty { self } else { HStack(spacing: 0) { self }.contentShape(Rectangle()).help(text) }
     }
 }
