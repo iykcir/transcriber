@@ -16,13 +16,16 @@ public struct Segment: Equatable, Sendable {
     }
 }
 
-private var segmentRE: Regex<(Substring, Substring, Substring, Substring, Substring, Substring, Substring, Substring)> { return /^\[(\d+):(\d+):(\d+(?:\.\d+)?)\s*-->\s*(\d+):(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/ }
-private var sentenceEndRE: Regex<Substring> { return /[.!?…]["'”’)\]]*$/ }
-private var fillerRE: Regex<Substring> { return /^(?:u+h+m*|u+m+|e+r+m*|a+h+|h+m+|m{2,})$/.ignoresCase() }
-private var tokenRE: Regex<(Substring, Substring, Substring, Substring)> { return /^(["“'‘(]*)(.*?)([,.!?;:…)"”'’]*)$/ }
-private var endsSentenceRE: Regex<Substring> { return /[.!?…]["”')’]*$/ }
-private var timestampRE: Regex<Substring> { return /\[[^\]]*-->[^\]]*\]/ }
-private var wordRE: Regex<Substring> { return /[\p{L}\p{N}][\p{L}\p{N}'’-]*/ }
+nonisolated(unsafe) private let segmentRE: Regex<(Substring, Substring, Substring, Substring, Substring, Substring, Substring, Substring)> = /^\[(\d+):(\d+):(\d+(?:\.\d+)?)\s*-->\s*(\d+):(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/
+nonisolated(unsafe) private let sentenceEndRE: Regex<Substring> = /[.!?…]["'”’)\]]*$/
+nonisolated(unsafe) private let fillerRE: Regex<Substring> = /^(?:u+h+m*|u+m+|e+r+m*|a+h+|h+m+|m{2,})$/.ignoresCase()
+nonisolated(unsafe) private let tokenRE: Regex<(Substring, Substring, Substring, Substring)> = /^(["“'‘(]*)(.*?)([,.!?;:…)"”'’]*)$/
+nonisolated(unsafe) private let endsSentenceRE: Regex<Substring> = /[.!?…]["”')’]*$/
+nonisolated(unsafe) private let timestampRE: Regex<Substring> = /\[[^\]]*-->[^\]]*\]/
+nonisolated(unsafe) private let wordRE: Regex<Substring> = /[\p{L}\p{N}][\p{L}\p{N}'’-]*/
+nonisolated(unsafe) private let sentencePunctRE: Regex<Substring> = /[.!?…]+/
+nonisolated(unsafe) private let linePrefixRE: Regex<Substring> = /\[[^\]]*\]\s*/
+nonisolated(unsafe) private let languageRE: Regex<(Substring, Substring)> = /auto-detected language:\s*([a-z]{2,3})\b/
 
 private func toSeconds(_ h: Substring, _ m: Substring, _ s: Substring) -> Double {
     (Double(h) ?? 0) * 3600 + (Double(m) ?? 0) * 60 + (Double(s) ?? 0)
@@ -86,7 +89,7 @@ public func removeFillers(_ text: String) -> String {
         let last = out.count - 1
         let startsSentence = last < 0 || out[last].contains(endsSentenceRE)
         if last >= 0 {
-            if let end = trail.firstMatch(of: /[.!?…]+/) {
+            if let end = trail.firstMatch(of: sentencePunctRE) {
                 // "went, um." -> "went."
                 var prev = out[last]
                 while let c = prev.last, ",;:".contains(c) { prev.removeLast() }
@@ -108,7 +111,7 @@ public func removeFillersFromRaw(_ raw: String) -> String {
         let line = String(line)
         var prefix = ""
         var text = line
-        if let m = line.prefixMatch(of: /\[[^\]]*\]\s*/) {
+        if let m = line.prefixMatch(of: linePrefixRE) {
             prefix = String(m.output)
             text = String(line[m.range.upperBound...])
         }
@@ -119,7 +122,7 @@ public func removeFillersFromRaw(_ raw: String) -> String {
 
 /// The language whisper detected in auto mode, from its log output.
 public func detectedLanguage(_ stderr: String) -> String? {
-    stderr.firstMatch(of: /auto-detected language:\s*([a-z]{2,3})\b/).map { String($0.1) }
+    stderr.firstMatch(of: languageRE).map { String($0.1) }
 }
 
 /// One line of whisper-cli stdout as a segment, or nil if it isn't one.
