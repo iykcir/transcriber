@@ -25,7 +25,7 @@ No limit. Files of any size are accepted; a copy of ffmpeg, still bundled with t
 Once a file loads, a waveform appears with draggable start/end handles to select just the part you want transcribed — useful for skipping a long intro or trimming a recording down to the relevant clip. Drag a handle to hear a brief snippet of where it lands, or use the **play/pause button** next to the waveform to play the full selection (auto-stopping at the end). Video files show a real video preview above the waveform instead of just an audio scrubber.
 
 ### Models
-Downloaded automatically on first use and cached in `~/Library/Application Support/Transcriber/models/`.
+Downloaded automatically on first use and cached in `~/Library/Application Support/transcriber/models/`.
 
 | Model | Size | Speed |
 |---|---|---|
@@ -97,6 +97,9 @@ mac/scripts/run.sh
 
 # Checks
 mac/scripts/test.sh   # unit tests (Swift Testing)
+TRANSCRIBER_HELPERS=mac/vendor/bin mac/scripts/test.sh
+                      # also runs the 5 integration tests against the real whisper-cli and
+                      # ffmpeg (skipped without it; needs the Tiny or Base model already downloaded)
 mac/scripts/smoke.sh  # launches the built app and checks that its window shows
 ```
 
@@ -129,7 +132,6 @@ mac/scripts/dmg.sh
 | Transcribe | ⌘↩ |
 | Export menu | ⌘S (↑/↓ to choose, Enter to save) |
 | Copy transcript | ⌘⇧C |
-| Close Export menu | Esc |
-| Close Settings | ⌘W |
+| Close Export menu / Settings | Esc |
 | Settings | ⌘, |
 | Quit | ⌘Q |

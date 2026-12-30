@@ -58,6 +58,7 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
         }
         .formStyle(.grouped)
+        .background(WindowReader { EscapeClosesWindow.install(on: $0) })
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
         .onDisappear {
@@ -91,5 +92,26 @@ struct SettingsView: View {
     private func saveKey() {
         keyError = model.saveAPIKey(keyInput)
         if keyError == nil { keyInput = "" }
+    }
+}
+
+/// Hands over the window this view is in, once it has one.
+private struct WindowReader: NSViewRepresentable {
+    let onWindow: (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView { WindowReaderView(onWindow: onWindow) }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    final class WindowReaderView: NSView {
+        let onWindow: (NSWindow) -> Void
+        init(onWindow: @escaping (NSWindow) -> Void) {
+            self.onWindow = onWindow
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { fatalError("not used") }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { onWindow(window) }
+        }
     }
 }
