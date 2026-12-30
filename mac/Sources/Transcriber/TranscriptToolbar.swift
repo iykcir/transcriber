@@ -28,7 +28,6 @@ struct TranscriptToolbar: View {
             .help("Copy (⌘⇧C)")
             ExportMenu(model: model).disabled(!buttons.exportEnabled)
         }
-        .controlSize(.small)
         .frame(maxWidth: readingWidth)
         .frame(maxWidth: .infinity)
     }

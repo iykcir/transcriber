@@ -39,16 +39,17 @@ struct SummaryCardContent: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var bodyHeight: CGFloat = 0
+    @State private var headerHeight: CGFloat = 0
 
     var body: some View {
         if view.card != .hidden {
             VStack(alignment: .leading, spacing: 6) {
                 header
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                 if !collapsed { cardBody }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(maxHeight: maxHeight)
             .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.primary.opacity(0.1)))
             .frame(maxWidth: readingWidth)
@@ -63,7 +64,7 @@ struct SummaryCardContent: View {
             Button(action: actions.toggleCollapsed) {
                 HStack(spacing: 4) {
                     Text("Summary").font(.system(size: 12, weight: .semibold))
-                    Text("▾").font(.system(size: 14))
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
                         .rotationEffect(.degrees(collapsed ? -90 : 0))
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: collapsed)
                 }
@@ -77,9 +78,14 @@ struct SummaryCardContent: View {
             KindPicker(shown: shown, choose: actions.choose).padding(.leading, 8)
             Spacer(minLength: 0)
             if view.canRegenerate {
-                Button { actions.make(shown) } label: { Text("⟳").font(.system(size: 16)) }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 6)
+                Button { actions.make(shown) } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                    .buttonStyle(.borderless)
                     .disabled(view.blockedBy != nil)
                     .tooltip(summaryRegenTitle(blockedBy: view.blockedBy))
                     .accessibilityLabel("Summarize again")
@@ -100,7 +106,15 @@ struct SummaryCardContent: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bodyHeight = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(minHeight: 0, maxHeight: bodyHeight > 0 ? bodyHeight : .infinity)
+        .frame(minHeight: 0, maxHeight: min(bodyHeight > 0 ? bodyHeight : .infinity, bodyCap))
+    }
+
+    /// The card is as tall as its content, up to `maxHeight`; only the body scrolls, so the cap
+    /// is what's left after the header, the spacing and the padding. (A max-height frame on the
+    /// whole card stretched it to the cap and centred short summaries in empty space.)
+    private var bodyCap: CGFloat {
+        guard maxHeight.isFinite else { return .infinity }
+        return max(40, maxHeight - headerHeight - 6 - 20)
     }
 
     @ViewBuilder private var content: some View {

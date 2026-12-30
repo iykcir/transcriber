@@ -39,6 +39,13 @@ struct DropTextField: NSViewRepresentable {
         field.onFileDrop = onFileDrop
         field.onFocusChange = onFocusChange
         if field.stringValue != text { field.stringValue = text }
+        // Follow SwiftUI's control size, so the field matches the buttons beside it.
+        let size = NSControl.ControlSize(context.environment.controlSize)
+        if field.controlSize != size {
+            field.controlSize = size
+            field.font = .systemFont(ofSize: NSFont.systemFontSize(for: size))
+            field.invalidateIntrinsicContentSize()
+        }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: FileDropTextField, context: Context) -> CGSize? {
@@ -61,5 +68,16 @@ struct DropTextField: NSViewRepresentable {
         }
 
         @objc func submit() { parent.onSubmit() }
+    }
+}
+
+private extension NSControl.ControlSize {
+    init(_ size: SwiftUI.ControlSize) {
+        switch size {
+        case .mini: self = .mini
+        case .small: self = .small
+        case .large, .extraLarge: self = .large
+        default: self = .regular
+        }
     }
 }

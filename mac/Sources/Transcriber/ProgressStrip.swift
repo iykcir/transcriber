@@ -12,7 +12,7 @@ struct ProgressStrip: View {
                 .accessibilityLabel("Transcription progress")
             Text(label).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 .fixedSize()
-            Button("Cancel", action: cancel).controlSize(.small)
+            Button("Cancel", action: cancel)
         }
     }
 }

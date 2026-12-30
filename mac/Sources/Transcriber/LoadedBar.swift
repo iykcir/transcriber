@@ -20,11 +20,8 @@ struct LoadedBar: View {
             Spacer()
             Button("Change") { OpenAudioPanel.present(model) }
                 .disabled(locked)
-            Button { model.close() } label: { Image(systemName: "xmark") }
-                .buttonStyle(.borderless)
+            CloseButton(help: "Close", accessibilityLabel: "Close file") { model.close() }
                 .disabled(locked)
-                .help("Close")
-                .accessibilityLabel("Close file")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))

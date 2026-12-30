@@ -12,10 +12,7 @@ struct ErrorBanner: View {
                 .font(.callout)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: dismiss) { Image(systemName: "xmark") }
-                .buttonStyle(.borderless)
-                .help("Dismiss")
-                .accessibilityLabel("Dismiss error")
+            CloseButton(help: "Dismiss", accessibilityLabel: "Dismiss error", action: dismiss)
         }
         .padding(10)
         .background(.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))

@@ -9,11 +9,11 @@ struct ExportMenu: View {
     @State private var anchor = MenuAnchor()
 
     var body: some View {
-        Button { popUp() } label: {
-            HStack(spacing: 4) { Text("Export"); Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)) }
-        }
+        // A Label, like the toolbar's other buttons, so the button gets the same height and
+        // text size; the chevron sits after the title.
+        Button { popUp() } label: { Label("Export", systemImage: "chevron.down") }
+        .labelStyle(TrailingIconLabelStyle())
         .buttonStyle(.borderedProminent)
-        .controlSize(.small)
         .help("Export (⌘S)")
         .background(MenuAnchorView(anchor: anchor))
         .onReceive(NotificationCenter.default.publisher(for: .showExportMenu)) { _ in
@@ -34,6 +34,16 @@ struct ExportMenu: View {
         // Blocks until the menu closes, so `target` outlives its use.
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.height + 4 : -4), in: view)
         withExtendedLifetime(target) {}
+    }
+}
+
+/// Title first, then the icon (a menu's chevron).
+private struct TrailingIconLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.title
+            configuration.icon
+        }
     }
 }
 

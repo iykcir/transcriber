@@ -53,17 +53,17 @@ struct DropZoneView: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { OpenAudioPanel.present(model) }
 
+            // One row of large, native controls: the two record buttons, the link field and
+            // Load share a height and a shape.
             HStack(spacing: 8) {
                 if showsRecordButtons(model.state) {
-                    ChipButton(title: "Record mic") {
-                        Image(systemName: "circle.fill").font(.system(size: 8)).foregroundStyle(.red)
-                    } action: {
-                        Task { await model.startRecording(.microphone) }
+                    Button { Task { await model.startRecording(.microphone) } } label: {
+                        Label { Text("Record mic") } icon: {
+                            Image(systemName: "circle.fill").foregroundStyle(.red).imageScale(.small)
+                        }
                     }
-                    ChipButton(title: "System audio") {
-                        Image(systemName: "display").font(.system(size: 11))
-                    } action: {
-                        Task { await model.startRecording(.systemAudio) }
+                    Button { Task { await model.startRecording(.systemAudio) } } label: {
+                        Label("System audio", systemImage: "display")
                     }
                 }
                 DropTextField(placeholder: "Paste a link…", text: $link,
@@ -72,6 +72,7 @@ struct DropZoneView: View {
                     .frame(width: 220)
                 Button("Load", action: load).disabled(link.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            .controlSize(.large)
         }
     }
 
@@ -80,29 +81,6 @@ struct DropZoneView: View {
         guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
         link = ""
         Task { await model.loadLink(text) }
-    }
-}
-
-/// Electron's `.chip`: a 28 pt capsule with a glyph and a label.
-private struct ChipButton<Glyph: View>: View {
-    let title: String
-    @ViewBuilder let glyph: Glyph
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                glyph
-                Text(title).fontWeight(.medium)
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-            .background(Color.primary.opacity(hovering ? 0.12 : 0.07), in: Capsule())
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
     }
 }
 

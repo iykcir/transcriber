@@ -32,10 +32,10 @@ struct ControlsBar: View {
                                   if !focused { model.flushPrompt() }
                               },
                               onFileDrop: { url in Task { await model.load(.file(url)) } })
-                Button { Task { await model.transcribe() } } label: {
-                    HStack(spacing: 6) { Text("Transcribe"); Text("⌘↩").font(.caption).opacity(0.7) }
-                }
+                // The shortcut is in the tooltip and the File menu, as in other Mac apps.
+                Button("Transcribe") { Task { await model.transcribe() } }
                 .buttonStyle(.borderedProminent)
+                .help("Transcribe (⌘↩)")
                 .disabled(!model.commands.transcribe)
             }
             .disabled(running)

@@ -42,11 +42,8 @@ private struct RecentRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
-                .buttonStyle(.borderless)
+            CloseButton(help: "Remove from recents", accessibilityLabel: "Remove from recents", action: remove)
                 .opacity(hovering ? 1 : 0)
-                .help("Remove from recents")
-                .accessibilityLabel("Remove from recents")
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background(hovering ? Color.primary.opacity(0.06) : .clear)
