@@ -107,8 +107,103 @@ private struct ModelJob {
     let fanout: ProgressFanout
 }
 
-private struct WaveformNotImplemented: Error, LocalizedError {
-    var errorDescription: String? { "Waveform previews are not implemented yet." }
+public enum WaveformError: LocalizedError, Equatable {
+    case unreadable
+    case ffmpeg(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unreadable: "Could not read audio for waveform preview."
+        case .ffmpeg(let message): "ffmpeg error: \(message)"
+        }
+    }
+}
+
+/// Collects the PCM that streams out of ffmpeg. Chunks arrive serially, but the lock keeps the value type honest.
+private final class PeakBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var acc = PeakAccumulator(sampleRate: 8000)
+    func push(_ chunk: Data) { lock.withLock { acc.push(chunk) } }
+    func finish(_ buckets: Int) -> Waveform { lock.withLock { acc.finish(bucketCount: buckets) } }
+}
+
+private struct YtCache {
+    let url: URL
+    let wav: URL
+}
+
+/// One YouTube download shared by every caller that needs the same URL. Each waiter can leave on
+/// cancellation; the download is cancelled (killing yt-dlp and ffmpeg) only when the last one has.
+private final class YtJob: @unchecked Sendable {
+    private struct Waiter {
+        var cont: CheckedContinuation<Void, Error>?
+        var cancelled = false
+    }
+
+    let token = UUID()
+    private let lock = NSLock()
+    private var waiters: [UUID: Waiter] = [:]
+    private var outcome: Result<Void, Error>?
+    private var task: Task<Void, Never>?
+    private var taskCancelled = false
+
+    /// Called on the engine actor before the first suspension, so a waiter is counted from the start.
+    func register(_ id: UUID) { lock.withLock { waiters[id] = Waiter() } }
+    func start(_ t: Task<Void, Never>) { lock.withLock { task = t } }
+
+    func abort() {
+        let t: Task<Void, Never>? = lock.withLock { taskCancelled = true; return task }
+        t?.cancel()
+    }
+
+    /// Returns when the download ends. Throws `CancellationError` if this waiter was cancelled.
+    func wait(_ id: UUID) async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let immediate: Result<Void, Error>? = lock.withLock {
+                    let cancelled = waiters[id]?.cancelled ?? false
+                    if let outcome {
+                        waiters[id] = nil
+                        return cancelled ? .failure(CancellationError()) : outcome
+                    }
+                    // Others still want the download: this waiter leaves now. Otherwise it waits for the
+                    // download's cleanup, so nothing is left behind when it returns.
+                    if cancelled, !taskCancelled {
+                        waiters[id] = nil
+                        return .failure(CancellationError())
+                    }
+                    waiters[id]?.cont = cont
+                    return nil
+                }
+                if let immediate { cont.resume(with: immediate) }
+            }
+        } onCancel: {
+            let (cont, last, task): (CheckedContinuation<Void, Error>?, Bool, Task<Void, Never>?) = lock.withLock {
+                guard outcome == nil, waiters[id] != nil else { return (nil, false, nil) }
+                waiters[id]?.cancelled = true
+                let last = !waiters.values.contains { !$0.cancelled }
+                if last { taskCancelled = true }
+                var cont: CheckedContinuation<Void, Error>?
+                if !last, let c = waiters[id]?.cont {
+                    cont = c
+                    waiters[id] = nil
+                }
+                return (cont, last, task)
+            }
+            cont?.resume(throwing: CancellationError())
+            if last { task?.cancel() }
+        }
+    }
+
+    func finish(_ result: Result<Void, Error>) {
+        let pending: [(CheckedContinuation<Void, Error>, Bool)] = lock.withLock {
+            outcome = result
+            var out: [(CheckedContinuation<Void, Error>, Bool)] = []
+            for (id, w) in waiters { if let c = w.cont { out.append((c, w.cancelled)); waiters[id] = nil } }
+            return out
+        }
+        for (cont, cancelled) in pending { cont.resume(with: cancelled ? .failure(CancellationError()) : result) }
+    }
 }
 
 public actor TranscriptionEngine: TranscriptionServing {
@@ -117,6 +212,12 @@ public actor TranscriptionEngine: TranscriptionServing {
     private let ytdlp: YtDlpManager
     private let tempDir: URL
     private var modelJobs: [WhisperModel: ModelJob] = [:]
+    /// The last previewed YouTube download, as a 16 kHz WAV (keyed by URL, like src/transcribe.js `ytCache`).
+    private var ytCache: YtCache?
+    private var ytJobs: [URL: YtJob] = [:]
+    /// Cache files in use by a running conversion or peak scan, and evicted ones waiting for the last user.
+    private var cacheLeases: [URL: Int] = [:]
+    private var doomed: Set<URL> = []
 
     public init(tools: ToolPaths, models: ModelDownloader, ytdlp: YtDlpManager,
                 tempDir: URL = FileManager.default.temporaryDirectory) {
@@ -124,6 +225,11 @@ public actor TranscriptionEngine: TranscriptionServing {
         self.models = models
         self.ytdlp = ytdlp
         self.tempDir = tempDir
+    }
+
+    deinit {
+        if let ytCache { try? FileManager.default.removeItem(at: ytCache.wav) }
+        for wav in doomed { try? FileManager.default.removeItem(at: wav) }
     }
 
     // MARK: Argument building
@@ -183,8 +289,126 @@ public actor TranscriptionEngine: TranscriptionServing {
         return text
     }
 
-    public func waveform(for s: MediaSource, buckets: Int) async throws -> (Waveform, previewURL: URL) {
-        throw WaveformNotImplemented()
+    // MARK: Waveform preview
+
+    /// `previewURL` is what the trim view plays: the file itself, the remote URL (ffmpeg streams it),
+    /// or for YouTube the cached WAV, which stays until another URL is previewed.
+    public func waveform(for s: MediaSource, buckets: Int = 800) async throws -> (Waveform, previewURL: URL) {
+        switch s {
+        case .file(let url):
+            return (try await computePeaks(input: url.path, buckets: buckets), url)
+        case .remote(let url):
+            guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { throw TranscribeError.urlLoadFailed }
+            guard s.isYouTube else {
+                return (try await computePeaks(input: url.absoluteString, buckets: buckets), url)
+            }
+            guard let wav = try await leaseYouTubeCache(url, create: true) else { throw TranscribeError.urlLoadFailed }
+            defer { releaseCache(wav) }
+            return (try await computePeaks(input: wav.path, buckets: buckets), wav)
+        }
+    }
+
+    /// Deletes the cached YouTube preview (once nothing is using it) and abandons any download for one.
+    public func clearPreviewCache() {
+        for job in ytJobs.values { job.abort() }
+        if let c = ytCache { evict(c) }
+        ytCache = nil
+    }
+
+    /// Decodes to 8 kHz mono PCM and feeds the accumulator as chunks arrive, so memory stays small.
+    private nonisolated func computePeaks(input: String, buckets: Int) async throws -> Waveform {
+        let box = PeakBox()
+        let args = ["-nostats", "-loglevel", "error", "-vn", "-i", input,
+                    "-ar", "8000", "-ac", "1", "-f", "s16le", "pipe:1"]
+        let result: ProcessResult
+        do {
+            result = try await runProcess(tools.ffmpeg, args, collectStdout: false, onStdout: { box.push($0) })
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw WaveformError.ffmpeg(error.localizedDescription)
+        }
+        guard result.status == 0 else { throw WaveformError.unreadable }
+        return box.finish(buckets)
+    }
+
+    // MARK: YouTube preview cache
+
+    /// Returns the cached WAV for `url` with a lease on it (balance with `releaseCache`). With `create`,
+    /// a missing cache is downloaded; without it, only a cache or an in-flight download is used and nil
+    /// means neither exists. Concurrent callers for one URL share a single download.
+    private func leaseYouTubeCache(_ url: URL, create: Bool) async throws -> URL? {
+        for _ in 0..<3 {
+            try Task.checkCancellation()
+            if let c = ytCache, c.url == url, FileManager.default.fileExists(atPath: c.wav.path) {
+                cacheLeases[c.wav, default: 0] += 1
+                return c.wav
+            }
+            let job: YtJob
+            if let existing = ytJobs[url] {
+                job = existing
+            } else if create {
+                job = startYouTubeJob(url)
+            } else {
+                return nil
+            }
+            let id = UUID()
+            job.register(id)
+            try await job.wait(id)
+        }
+        throw TranscribeError.urlLoadFailed  // evicted again and again by other previews
+    }
+
+    private func startYouTubeJob(_ url: URL) -> YtJob {
+        if let old = ytCache, old.url != url {
+            evict(old)
+            ytCache = nil
+        }
+        let job = YtJob()
+        let stamp = "whisper-yt-preview-\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString)"
+        let wav = tempDir.appendingPathComponent("\(stamp).wav")
+        let task = Task.detached { [self] in
+            let outcome: Result<Void, Error>
+            do {
+                try await downloadYouTube(url, stamp: stamp, output: wav, start: nil, end: nil)
+                outcome = .success(())
+            } catch {
+                try? FileManager.default.removeItem(at: wav)  // no partial cache
+                outcome = .failure(error)
+            }
+            await finishYouTubeJob(job, url: url, wav: wav, outcome: outcome)
+        }
+        job.start(task)
+        ytJobs[url] = job
+        return job
+    }
+
+    private func finishYouTubeJob(_ job: YtJob, url: URL, wav: URL, outcome: Result<Void, Error>) {
+        if ytJobs[url]?.token == job.token { ytJobs[url] = nil }
+        if case .success = outcome {
+            if let old = ytCache, old.wav != wav { evict(old) }
+            ytCache = YtCache(url: url, wav: wav)
+        }
+        job.finish(outcome)
+    }
+
+    private func releaseCache(_ wav: URL) {
+        let n = (cacheLeases[wav] ?? 1) - 1
+        if n > 0 {
+            cacheLeases[wav] = n
+        } else {
+            cacheLeases[wav] = nil
+            if doomed.remove(wav) != nil { try? FileManager.default.removeItem(at: wav) }
+        }
+    }
+
+    /// Deletes an outdated cache file now, or when the last conversion using it finishes.
+    private func evict(_ c: YtCache) {
+        if (cacheLeases[c.wav] ?? 0) > 0 {
+            doomed.insert(c.wav)
+        } else {
+            try? FileManager.default.removeItem(at: c.wav)
+        }
     }
 
     // MARK: Model
@@ -219,11 +443,17 @@ public actor TranscriptionEngine: TranscriptionServing {
         case .remote(let url) where !r.source.isYouTube:
             try await ffmpegToWav(input: url.absoluteString, output: output, start: r.start, end: r.end, remote: true)
         case .remote(let url):
-            try await downloadYouTube(url, stamp: stamp, output: output, start: r.start, end: r.end)
+            // Reuse a preview's download (or join one in progress); otherwise download straight to the trim.
+            if let cached = try await leaseYouTubeCache(url, create: false) {
+                defer { releaseCache(cached) }
+                try await ffmpegToWav(input: cached.path, output: output, start: r.start, end: r.end, remote: false)
+            } else {
+                try await downloadYouTube(url, stamp: stamp, output: output, start: r.start, end: r.end)
+            }
         }
     }
 
-    private func ffmpegToWav(input: String, output: URL, start: Double?, end: Double?, remote: Bool) async throws {
+    private nonisolated func ffmpegToWav(input: String, output: URL, start: Double?, end: Double?, remote: Bool) async throws {
         let failure: TranscribeError = remote ? .urlLoadFailed : .conversionFailed
         do {
             let args = Self.ffmpegWavArgs(input: input, output: output.path, start: start, end: end)
@@ -236,7 +466,7 @@ public actor TranscriptionEngine: TranscriptionServing {
         }
     }
 
-    private func downloadYouTube(_ url: URL, stamp: String, output: URL, start: Double?, end: Double?) async throws {
+    private nonisolated func downloadYouTube(_ url: URL, stamp: String, output: URL, start: Double?, end: Double?) async throws {
         guard let ytdlpPath = await ytdlp.ensure() else { throw TranscribeError.youTubeUnavailable }
         try Task.checkCancellation()
         let rawPrefix = "\(stamp)-raw"
