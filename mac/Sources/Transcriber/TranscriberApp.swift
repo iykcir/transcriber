@@ -47,6 +47,8 @@ private struct MainWindow: View {
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             .containerBackground(for: .window) { WindowVibrancy() }
             .task { shell.start(model) }
+            // Closing the window mid-recording stops it and deletes the file.
+            .onDisappear { model.abandonRecording() }
     }
 }
 
@@ -66,13 +68,15 @@ final class AppShell {
         notifier.activate()
         dock.track(model)
         model.onJobFinished = { [notifier] outcome, name in notifier.notify(outcome, name: name) }
-        // A transcript edit still waiting for its debounced save is written before quitting.
+        // A transcript edit still waiting for its debounced save is written before quitting,
+        // and a recording in progress is stopped and deleted.
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { _ in
             MainActor.assumeIsolated {
                 model.flushPrompt()
                 model.flushTranscriptEdit()
+                model.abandonRecording()
             }
         }
         // Once per launch, unless turned off; deferred so it doesn't compete with startup.
@@ -99,13 +103,20 @@ private func makeModel() -> AppModel {
         ytdlp: YtDlpManager(binDir: paths.bin))
     // The Mac's region first, then the US directory, as the Electron app does.
     let regions = [Locale.current.region?.identifier.lowercased()].compactMap { $0 } + ["us"]
-    return AppModel(
+    let model = AppModel(
         engine: engine,
         history: HistoryStore(fileURL: paths.history),
         settingsStore: SettingsStore(fileURL: paths.config),
         keyStore: KeychainAPIKeyStore(),
         summarizer: ClaudeSummarizer(),
         podcasts: PodcastResolver(regions: regions))
+    model.makeRecorder = { source, file in
+        switch source {
+        case .microphone: MicRecorder(fileURL: file)
+        case .systemAudio: SystemAudioRecorder(fileURL: file)
+        }
+    }
+    return model
 }
 
 /// Electron's `vibrancy: 'under-window'` with `visualEffectState: 'active'`: translucent

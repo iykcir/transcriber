@@ -102,6 +102,48 @@ private final class FakeResolver: PodcastResolving, @unchecked Sendable {
     }
 }
 
+/// Writes a few bytes to its file when it begins; each step can be held on a gate or made to fail.
+@MainActor
+private final class FakeRecorder: AudioRecording {
+    let source: RecordingSource
+    let fileURL: URL
+    var onInterrupted: ((Error) -> Void)?
+    var elapsedValue: TimeInterval = 0
+    private(set) var elapsedReads = 0
+    var elapsed: TimeInterval {
+        elapsedReads += 1
+        return elapsedValue
+    }
+    var beginGate: Gate?
+    var beginError: Error?
+    var endGate: Gate?
+    var endError: Error?
+    var endReturnsNil = false
+    private(set) var began = 0, ended = 0, discarded = 0, abandoned = 0
+
+    init(source: RecordingSource, fileURL: URL) {
+        self.source = source
+        self.fileURL = fileURL
+    }
+
+    func begin() async throws {
+        began += 1
+        try Data([1, 2, 3]).write(to: fileURL)
+        if let beginGate { await beginGate.wait() }
+        if let beginError { throw beginError }
+    }
+
+    func end() async throws -> URL? {
+        ended += 1
+        if let endGate { await endGate.wait() }
+        if let endError { throw endError }
+        return endReturnsNil ? nil : fileURL
+    }
+
+    func discard() async { discarded += 1 }
+    func abandon() { abandoned += 1 }
+}
+
 private let appleEpisodeLink = "https://podcasts.apple.com/us/podcast/the-show/id123?i=456"
 private let spotifyShowLink = "https://open.spotify.com/show/0123456789abcdefghijkl"
 
@@ -127,6 +169,9 @@ private final class Rig {
     let defaults: UserDefaults
     let model: AppModel
     var finished: [(JobOutcome, String)] = []
+    var recorders: [FakeRecorder] = []
+    /// Applied to each recorder the model asks for, before it begins.
+    var configureRecorder: ((FakeRecorder) -> Void)?
 
     /// `historyBlocked` / `settingsBlocked` put the store's file under a regular file, so writes fail.
     init(key: String? = nil, historyBlocked: Bool = false, settingsBlocked: Bool = false,
@@ -158,6 +203,14 @@ private final class Rig {
                              return try await fetchHandler.get(request)
                          })
         model.onJobFinished = { [unowned self] outcome, name in finished.append((outcome, name)) }
+        model.recordingDirectory = dir
+        model.recordingTickInterval = .milliseconds(5)
+        model.makeRecorder = { [unowned self] source, url in
+            let recorder = FakeRecorder(source: source, fileURL: url)
+            configureRecorder?(recorder)
+            recorders.append(recorder)
+            return recorder
+        }
     }
 
     deinit {
@@ -771,6 +824,211 @@ private func settle() async {
         await rig.model.finishRecording(nil)
         #expect(rig.model.state == .empty)
         #expect(rig.model.media == nil)
+    }
+
+    @Test func startTicksStopLoadsTheRecording() async throws {
+        let rig = Rig()
+        await rig.model.startRecording(.microphone)
+        let recorder = try #require(rig.recorders.first)
+        #expect(rig.model.state == .recording)
+        #expect(recorder.source == .microphone && recorder.began == 1)
+        #expect(recorder.fileURL.deletingLastPathComponent().standardizedFileURL == rig.dir.standardizedFileURL)
+        #expect(recorder.fileURL.lastPathComponent.hasPrefix("recording-"))
+        #expect(recorder.fileURL.pathExtension == "m4a")
+        #expect(rig.model.recordingPanel == RecordingPanel(label: "Recording from microphone…", timer: "0:00"))
+
+        recorder.elapsedValue = 65.4
+        await until("timer") { rig.model.recordingPanel?.timer == "1:05" }
+
+        await rig.model.stopRecording()
+        #expect(recorder.ended == 1 && recorder.discarded == 0)
+        #expect(rig.model.state == .loaded)
+        #expect(rig.model.media?.source == .file(recorder.fileURL))
+        #expect(rig.model.recordingPanel == nil)
+        #expect(rig.model.recordingElapsed == 0)
+        // Like Electron, the loaded recording stays in tmp (it's the file being transcribed).
+        #expect(FileManager.default.fileExists(atPath: recorder.fileURL.path))
+
+        // The timer stops with the recording.
+        let reads = recorder.elapsedReads
+        recorder.elapsedValue = 99
+        await settle()
+        #expect(recorder.elapsedReads == reads)
+    }
+
+    @Test func systemAudioShowsItsLabel() async {
+        let rig = Rig()
+        await rig.model.startRecording(.systemAudio)
+        #expect(rig.recorders.first?.source == .systemAudio)
+        #expect(rig.model.recordingPanel?.label == "Capturing system audio…")
+        await rig.model.cancelRecording()
+    }
+
+    @Test func cancelDeletesTheFileAndReturnsToEmpty() async throws {
+        let rig = Rig()
+        await rig.loadTalk()
+        await rig.model.startRecording(.microphone)
+        let recorder = try #require(rig.recorders.first)
+        #expect(FileManager.default.fileExists(atPath: recorder.fileURL.path))
+        await rig.model.cancelRecording()
+        #expect(recorder.discarded == 1 && recorder.ended == 0)
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.media == nil)
+        #expect(rig.model.recordingPanel == nil)
+        #expect(rig.model.errorMessage == nil)
+    }
+
+    @Test func aFailedStartShowsTheBannerAndReturnsToEmpty() async throws {
+        let rig = Rig()
+        rig.configureRecorder = { $0.beginError = RecordingError.micDenied }
+        await rig.model.startRecording(.microphone)
+        let recorder = try #require(rig.recorders.first)
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.errorMessage
+                == "Microphone access denied. Check System Settings → Privacy & Security → Microphone.")
+        #expect(recorder.discarded == 1)
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+        #expect(rig.model.recordingPanel == nil)
+
+        rig.configureRecorder = { $0.beginError = RecordingError.noSystemAudio }
+        await rig.model.startRecording(.systemAudio)
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.errorMessage
+                == "System audio access denied. Allow Transcriber in System Settings → Privacy & Security → Screen & System Audio Recording.")
+    }
+
+    @Test func startingClearsAnOldBanner() async {
+        let rig = Rig()
+        rig.model.errorMessage = "old"
+        await rig.model.startRecording(.microphone)
+        #expect(rig.model.errorMessage == nil)
+        await rig.model.cancelRecording()
+    }
+
+    @Test func aFailedStopShowsTheBannerAndDeletesTheFile() async throws {
+        let rig = Rig()
+        rig.configureRecorder = { $0.endError = RecordingError.captureFailed("The writer failed") }
+        await rig.model.startRecording(.systemAudio)
+        let recorder = try #require(rig.recorders.first)
+        await rig.model.stopRecording()
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.errorMessage == "Could not capture system audio: The writer failed")
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+    }
+
+    @Test func aStopWithNothingRecordedReturnsToEmpty() async throws {
+        let rig = Rig()
+        rig.configureRecorder = { $0.endReturnsNil = true }
+        await rig.model.startRecording(.systemAudio)
+        let recorder = try #require(rig.recorders.first)
+        await rig.model.stopRecording()
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.errorMessage == nil)
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+    }
+
+    @Test func anInterruptionShowsTheBannerAndReturnsToEmpty() async throws {
+        let rig = Rig()
+        await rig.model.startRecording(.systemAudio)
+        let recorder = try #require(rig.recorders.first)
+        recorder.onInterrupted?(RecordingError.captureFailed("The stream stopped"))
+        await until("interruption handled") { rig.model.state == .empty }
+        #expect(rig.model.errorMessage == "Could not capture system audio: The stream stopped")
+        await until("discarded") { recorder.discarded == 1 }
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+    }
+
+    @Test func aStaleStartFailureAfterCancelAndNewMediaIsIgnored() async throws {
+        let rig = Rig()
+        let gate = Gate()
+        rig.configureRecorder = { $0.beginGate = gate; $0.beginError = RecordingError.noSystemAudio }
+        let start = Task { await rig.model.startRecording(.systemAudio) }
+        await until("began") { rig.recorders.first?.began == 1 }
+        await rig.model.cancelRecording()
+        let url = await rig.loadTalk()
+        await gate.open()
+        await start.value
+        #expect(rig.model.state == .loaded)
+        #expect(rig.model.media?.source == .file(url))
+        #expect(rig.model.errorMessage == nil)
+    }
+
+    @Test func aStartThatSucceedsAfterCancelIsDiscarded() async throws {
+        let rig = Rig()
+        let gate = Gate()
+        rig.configureRecorder = { $0.beginGate = gate }
+        let start = Task { await rig.model.startRecording(.microphone) }
+        await until("began") { rig.recorders.first?.began == 1 }
+        await rig.model.cancelRecording()
+        await gate.open()
+        await start.value
+        let recorder = try #require(rig.recorders.first)
+        #expect(recorder.discarded == 2)
+        #expect(rig.model.state == .empty)
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+    }
+
+    @Test func aStaleStopAfterTheWindowClosedIsIgnored() async throws {
+        let rig = Rig()
+        let gate = Gate()
+        rig.configureRecorder = { $0.endGate = gate }
+        await rig.model.startRecording(.microphone)
+        let recorder = try #require(rig.recorders.first)
+        let stop = Task { await rig.model.stopRecording() }
+        await until("ending") { recorder.ended == 1 }
+        rig.model.abandonRecording()
+        #expect(recorder.abandoned == 1)
+        #expect(rig.model.state == .empty)
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+        let url = await rig.loadTalk()
+        await gate.open()
+        await stop.value
+        #expect(rig.model.media?.source == .file(url))
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+    }
+
+    @Test func abandonStopsAndDeletesARunningRecording() async throws {
+        let rig = Rig()
+        await rig.model.startRecording(.systemAudio)
+        let recorder = try #require(rig.recorders.first)
+        rig.model.abandonRecording()
+        #expect(recorder.abandoned == 1)
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.recordingPanel == nil)
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+        let reads = recorder.elapsedReads
+        await settle()
+        #expect(recorder.elapsedReads == reads)
+        // Nothing to do when not recording.
+        rig.model.abandonRecording()
+        #expect(recorder.abandoned == 1)
+    }
+
+    @Test func stopAndCancelAreIgnoredWhileStopping() async throws {
+        let rig = Rig()
+        let gate = Gate()
+        rig.configureRecorder = { $0.endGate = gate }
+        await rig.model.startRecording(.microphone)
+        let recorder = try #require(rig.recorders.first)
+        let stop = Task { await rig.model.stopRecording() }
+        await until("ending") { recorder.ended == 1 }
+        await rig.model.cancelRecording()
+        let again = Task { await rig.model.stopRecording() }
+        await again.value
+        #expect(recorder.discarded == 0 && recorder.ended == 1)
+        await gate.open()
+        await stop.value
+        #expect(rig.model.state == .loaded)
+    }
+
+    @Test func startingWhileRecordingToasts() async {
+        let rig = Rig()
+        await rig.model.startRecording(.microphone)
+        await rig.model.startRecording(.systemAudio)
+        #expect(rig.recorders.count == 1)
+        #expect(rig.model.toast == "Stop the recording first")
+        await rig.model.cancelRecording()
     }
 
     @Test func commandsFollowState() async {

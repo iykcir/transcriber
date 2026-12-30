@@ -11,10 +11,10 @@ struct ContentView: View {
         VStack(spacing: 12) {
             switch model.state {
             case .empty, .recording:
-                // Task 20: the recording UI replaces the drop zone while recording.
                 DropZoneView(model: model, targeted: dropTargeted)
                 banner
-                if !model.recents.isEmpty { RecentsList(model: model) }
+                // Recents show in the empty state only, as in Electron.
+                if model.state == .empty && !model.recents.isEmpty { RecentsList(model: model) }
                 else { Spacer(minLength: 0) }
             case .resolving, .loaded, .transcribing, .transcribed:
                 if let media = model.media { LoadedBar(model: model, media: media) }

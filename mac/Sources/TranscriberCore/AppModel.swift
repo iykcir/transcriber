@@ -17,7 +17,7 @@ let summaryCollapsedKey = "summaryCollapsed"
 public final class AppModel {
     // MARK: Media and transcript state
 
-    public private(set) var state: AppState = .empty
+    public internal(set) var state: AppState = .empty
     public private(set) var media: LoadedMedia?
     /// The trim selection; nil when it starts at 0 / runs to the end. Set with `setTrim`.
     public private(set) var start: Double?
@@ -40,6 +40,26 @@ public final class AppModel {
         didSet { settingsChanged(from: oldValue) }
     }
     public private(set) var currentHistoryID: String?
+
+    // MARK: Recording state
+
+    /// What is being recorded; nil unless `state == .recording`.
+    public internal(set) var recordingSource: RecordingSource?
+    /// Read from the recorder's clock on each tick, so the timer can't drift.
+    public internal(set) var recordingElapsed: TimeInterval = 0
+
+    public var recordingPanel: RecordingPanel? {
+        TranscriberCore.recordingPanel(state: state, source: recordingSource, elapsed: recordingElapsed)
+    }
+
+    /// Makes the recorder for a source, writing to the given file. Set by the app.
+    @ObservationIgnored public var makeRecorder: (@MainActor (RecordingSource, URL) -> any AudioRecording)?
+    @ObservationIgnored var recordingDirectory = FileManager.default.temporaryDirectory
+    @ObservationIgnored var recordingTickInterval: Duration = .milliseconds(200)
+    @ObservationIgnored var activeRecorder: (any AudioRecording)?
+    /// Set while `stopRecording` waits for the file to finish; Stop and Cancel do nothing then.
+    @ObservationIgnored var recordingStopping = false
+    @ObservationIgnored var recordingTicker: Task<Void, Never>?
 
     // MARK: Summary state
 
@@ -266,6 +286,8 @@ public final class AppModel {
     /// The recorded file, or nil when the recording was cancelled or failed.
     public func finishRecording(_ file: URL?) async {
         guard state == .recording else { return }
+        recordingSource = nil
+        recordingElapsed = 0
         state = .empty
         refreshRecents()
         if let file { await load(.file(file)) }
@@ -460,7 +482,7 @@ public final class AppModel {
         refreshRecents()
     }
 
-    private func refreshRecents() {
+    func refreshRecents() {
         recents = history.list()
     }
 
@@ -499,7 +521,7 @@ public final class AppModel {
     }
 
     /// New media can't replace the input mid-recording or mid-transcription (guardLoadMedia).
-    private func toastBusy() {
+    func toastBusy() {
         showToast(state == .recording ? "Stop the recording first" : "Cancel the current transcription first")
     }
 
