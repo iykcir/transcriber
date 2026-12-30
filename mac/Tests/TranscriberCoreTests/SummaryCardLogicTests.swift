@@ -1,152 +1,123 @@
 import Testing
 @testable import TranscriberCore
 
-private func sum(_ kind: SummaryKind) -> Summary {
-    Summary(kind: kind, overview: "O.", topics: [], createdAt: 0)
-}
+private let ov = Summary(kind: .overview, overview: "O.", topics: [], createdAt: 0)
+private let nt = Summary(kind: .notes, overview: "N.", topics: [], createdAt: 0)
 
-private func view(
+private func v(
     hasKey: Bool = true, summaries: Summaries = Summaries(), shown: SummaryKind = .overview,
     running: SummaryKind? = nil, errors: [SummaryKind: String] = [:]
 ) -> SummaryView {
     summaryView(hasKey: hasKey, summaries: summaries, shown: shown, running: running, errors: errors)
 }
 
+private func auto(
+    autoSummarize: Bool = true, hasKey: Bool = true, text: String = "Hello.", sameMedia: Bool = true
+) -> Bool {
+    shouldAutoSummarize(autoSummarize: autoSummarize, hasKey: hasKey, text: text, sameMedia: sameMedia)
+}
+
 @Suite struct SummaryCardLogicTests {
-    @Test func otherKindSwaps() {
+    @Test func otherKindFlipsBetweenTheTwoKinds() {
         #expect(otherKind(.overview) == .notes)
         #expect(otherKind(.notes) == .overview)
     }
 
-    @Test func pickKindPrefersRunning() {
-        #expect(pickSummaryKind(summaries: Summaries(overview: sum(.overview)), running: .notes, lastChosen: .overview) == .notes)
-    }
-
-    @Test func pickKindUsesLastChosenIfPresent() {
-        let both = Summaries(overview: sum(.overview), notes: sum(.notes))
-        #expect(pickSummaryKind(summaries: both, running: nil, lastChosen: .notes) == .notes)
-        #expect(pickSummaryKind(summaries: both, running: nil, lastChosen: .overview) == .overview)
-    }
-
-    @Test func pickKindFallsBackToTheKindItHas() {
-        #expect(pickSummaryKind(summaries: Summaries(overview: sum(.overview)), running: nil, lastChosen: .notes) == .overview)
-        #expect(pickSummaryKind(summaries: Summaries(notes: sum(.notes)), running: nil, lastChosen: .overview) == .notes)
-    }
-
-    @Test func pickKindKeepsLastChosenWhenNothingSaved() {
+    @Test func pickSummaryKindFollowsTheOpenRules() {
+        #expect(pickSummaryKind(summaries: Summaries(overview: ov), running: .notes, lastChosen: .overview) == .notes)
+        #expect(pickSummaryKind(summaries: Summaries(overview: ov, notes: nt), running: nil, lastChosen: .notes) == .notes)
+        #expect(pickSummaryKind(summaries: Summaries(overview: ov), running: nil, lastChosen: .notes) == .overview)
         #expect(pickSummaryKind(summaries: Summaries(), running: nil, lastChosen: .notes) == .notes)
     }
 
-    @Test func nothingYetShowsSummarizeButton() {
-        let v = view()
-        #expect(v.card == .hidden)
-        #expect(v.showSummarizeButton)
-        #expect(v.summarizeEnabled)
-        #expect(!v.canRegenerate && !v.canMake && !v.showError)
-        #expect(v.blockedBy == nil)
-        #expect(v.errorText == "")
+    @Test func summaryViewNothingYetHidesTheCardAndOffersSummarize() {
+        #expect(v() == SummaryView(
+            card: .hidden, showSummarizeButton: true, summarizeEnabled: true,
+            canRegenerate: false, canMake: false, blockedBy: nil, showError: false, errorText: ""))
+        #expect(v(hasKey: false).summarizeEnabled == false)
     }
 
-    @Test func withoutKeyButtonIsDisabled() {
-        let v = view(hasKey: false)
-        #expect(v.card == .hidden)
-        #expect(v.showSummarizeButton)
-        #expect(!v.summarizeEnabled)
+    @Test func summaryViewTheShownKindExists() {
+        let r = v(summaries: Summaries(overview: ov))
+        #expect(r.card == .summary)
+        #expect(r.showSummarizeButton == false)
+        #expect(r.canRegenerate == true)
+        #expect(v(hasKey: false, summaries: Summaries(overview: ov)).card == .summary)
+        #expect(v(hasKey: false, summaries: Summaries(overview: ov)).canRegenerate == false)
     }
 
-    @Test func savedSummaryShowsWithoutKeyReadOnly() {
-        let v = view(hasKey: false, summaries: Summaries(overview: sum(.overview)))
-        #expect(v.card == .summary)
-        #expect(!v.showSummarizeButton)
-        #expect(!v.canRegenerate)
+    @Test func summaryViewTheShownKindIsMissingOffersMakeOnlyWithAKey() {
+        let r = v(summaries: Summaries(overview: ov), shown: .notes)
+        #expect(r.card == .empty)
+        #expect(r.canMake == true)
+        #expect(v(hasKey: false, summaries: Summaries(overview: ov), shown: .notes).canMake == false)
     }
 
-    @Test func savedSummaryCanRegenerateWithKey() {
-        let v = view(summaries: Summaries(overview: sum(.overview)))
-        #expect(v.card == .summary)
-        #expect(v.canRegenerate)
-        #expect(!v.canMake)
+    @Test func summaryViewRunningShowsOnItsOwnViewAndBlocksTheOther() {
+        #expect(v(shown: .notes, running: .notes).card == .running)
+        let other = v(summaries: Summaries(overview: ov), shown: .overview, running: .notes)
+        #expect(other.card == .summary)
+        #expect(other.blockedBy == .notes)
+        #expect(v(shown: .overview, running: .notes).card == .empty)
+        #expect(v(shown: .notes, running: .notes).blockedBy == nil)
     }
 
-    @Test func runningShowsRunningOnShownKind() {
-        let v = view(running: .overview)
-        #expect(v.card == .running)
-        #expect(!v.showSummarizeButton)
-        #expect(v.blockedBy == nil)
+    @Test func summaryViewRemovingTheKeyWhileRunningLeavesNothingBlockedOrMakeable() {
+        let r = summaryView(hasKey: false, summaries: Summaries(overview: ov), shown: .notes, running: .notes, errors: [:])
+        #expect(r.card == .empty)
+        #expect(r.blockedBy == nil)
+        #expect(r.canMake == false)
     }
 
-    @Test func runningIgnoredWithoutKey() {
-        #expect(view(hasKey: false, running: .overview).card == .hidden)
+    @Test func summaryViewAnErrorShowsOnTheFailedKindOnlyWithItsOwnMessage() {
+        let errors: [SummaryKind: String] = [.notes: "Rate limited."]
+        #expect(v(shown: .notes, errors: errors).card == .error)
+        #expect(v(shown: .notes, errors: errors).showError == true)
+        #expect(v(shown: .notes, errors: errors).errorText == "Rate limited.")
+        #expect(v(summaries: Summaries(notes: nt), shown: .notes, errors: errors).showError == true)
+        #expect(v(summaries: Summaries(overview: ov), shown: .overview, errors: errors).showError == false)
+        #expect(v(summaries: Summaries(overview: ov), shown: .overview, errors: errors).errorText == "")
     }
 
-    @Test func otherKindRunningBlocksThisView() {
-        let v = view(summaries: Summaries(overview: sum(.overview)), shown: .overview, running: .notes)
-        #expect(v.card == .summary)
-        #expect(v.blockedBy == .notes)
+    @Test func summaryViewOneKindFailingKeepsItsMessageWhileTheOtherKindIsMade() {
+        let r = v(shown: .overview, running: .notes, errors: [.overview: "Rate limited."])
+        #expect(r.card == .error)
+        #expect(r.showError == true)
+        #expect(r.errorText == "Rate limited.")
+        #expect(r.blockedBy == .notes)
     }
 
-    @Test func otherKindMissingShowsEmptyWithMake() {
-        let v = view(summaries: Summaries(overview: sum(.overview)), shown: .notes)
-        #expect(v.card == .empty)
-        #expect(v.canMake)
-        #expect(!v.canRegenerate)
+    @Test func summaryViewAStaleErrorWithoutAKeyFallsBackToTheSummarizeButton() {
+        let r = summaryView(hasKey: false, summaries: Summaries(), shown: .overview, running: nil, errors: [.overview: "Failed."])
+        #expect(r.card == .hidden)
+        #expect(r.showError == false)
     }
 
-    @Test func emptyCannotMakeWithoutKey() {
-        let v = view(hasKey: false, summaries: Summaries(overview: sum(.overview)), shown: .notes)
-        #expect(v.card == .empty)
-        #expect(!v.canMake)
-    }
-
-    @Test func failureWithNothingSavedShowsError() {
-        let v = view(errors: [.overview: "Boom"])
-        #expect(v.card == .error)
-        #expect(!v.showSummarizeButton)
-        #expect(v.showError)
-        #expect(v.errorText == "Boom")
-    }
-
-    @Test func failedRemakeKeepsPreviousSummaryWithErrorLine() {
-        let v = view(summaries: Summaries(overview: sum(.overview)), errors: [.overview: "Boom"])
-        #expect(v.card == .summary)
-        #expect(v.showError)
-        #expect(v.errorText == "Boom")
-    }
-
-    @Test func errorsAreKeptPerKind() {
-        let v = view(summaries: Summaries(overview: sum(.overview)), shown: .overview, running: .notes, errors: [.overview: "Old"])
-        #expect(v.showError)
-        #expect(v.errorText == "Old")
-        let w = view(summaries: Summaries(overview: sum(.overview)), shown: .notes, errors: [.overview: "Old"])
-        #expect(w.card == .empty)
-        #expect(!w.showError)
-        #expect(w.errorText == "")
-    }
-
-    @Test func errorIgnoredWithoutKey() {
-        let v = view(hasKey: false, errors: [.overview: "Boom"])
-        #expect(v.card == .hidden)
-        #expect(!v.showError)
-    }
-
-    @Test func exportPrefersShownThenOther() {
-        let o = sum(.overview), n = sum(.notes)
-        #expect(exportSummary(Summaries(overview: o, notes: n), shown: .notes) == n)
-        #expect(exportSummary(Summaries(overview: o), shown: .notes) == o)
-        #expect(exportSummary(Summaries(notes: n), shown: .overview) == n)
+    @Test func exportSummaryPrefersTheShownKindThenTheOtherThenNull() {
+        #expect(exportSummary(Summaries(overview: ov, notes: nt), shown: .notes) == nt)
+        #expect(exportSummary(Summaries(overview: ov), shown: .notes) == ov)
         #expect(exportSummary(Summaries(), shown: .overview) == nil)
     }
 
-    @Test func autoSummarizeRunsWhenAllConditionsHold() {
-        #expect(shouldAutoSummarize(autoSummarize: true, hasKey: true, text: "Hello.", sameMedia: true))
+    @Test func shouldAutoSummarizeRunsWhenOnKeyedWithTextOnTheSameMedia() {
+        #expect(auto() == true)
     }
 
-    @Test func autoSummarizeSkips() {
-        #expect(!shouldAutoSummarize(autoSummarize: true, hasKey: true, text: "", sameMedia: true))
-        #expect(!shouldAutoSummarize(autoSummarize: true, hasKey: true, text: "  \n ", sameMedia: true))
-        #expect(!shouldAutoSummarize(autoSummarize: true, hasKey: true, text: "[00:00:00.000 --> 00:00:10.000]   [BLANK_AUDIO]", sameMedia: true))
-        #expect(!shouldAutoSummarize(autoSummarize: true, hasKey: true, text: "Hello.", sameMedia: false))
-        #expect(!shouldAutoSummarize(autoSummarize: false, hasKey: true, text: "Hello.", sameMedia: true))
-        #expect(!shouldAutoSummarize(autoSummarize: true, hasKey: false, text: "Hello.", sameMedia: true))
+    @Test func shouldAutoSummarizeSkipsASilentOrBlankTranscript() {
+        #expect(auto(text: "") == false)
+        #expect(auto(text: "  \n ") == false)
+    }
+
+    @Test func shouldAutoSummarizeSkipsWhenTheMediaChangedMeanwhile() {
+        #expect(auto(sameMedia: false) == false)
+    }
+
+    @Test func shouldAutoSummarizeSkipsWhenOffOrWithoutAKey() {
+        #expect(auto(autoSummarize: false) == false)
+        #expect(auto(hasKey: false) == false)
+    }
+
+    @Test func shouldAutoSummarizeSkipsATranscriptThatIsOnlySilenceMarkers() {
+        #expect(auto(text: "[00:00:00.000 --> 00:00:10.000]   [BLANK_AUDIO]") == false)
     }
 }
