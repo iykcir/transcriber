@@ -1,62 +1,22 @@
-import { _electron as electron } from 'playwright-core';
+// Smoke test for the native app: builds it with mac/scripts/bundle.sh (the build step of
+// mac/scripts/run.sh), then runs mac/scripts/smoke.sh, which launches it on a throwaway data
+// dir, fails unless a window shows, saves a screenshot and quits it by pid.
+// Pass --frame to also check that the window frame is restored after a relaunch.
+import { execFileSync } from 'node:child_process';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR   = path.resolve(__dirname, '../../..');
+const MAC_DIR   = path.join(APP_DIR, 'mac');
 const SHOT_DIR  = '/tmp/shots';
 fs.mkdirSync(SHOT_DIR, { recursive: true });
 
-const electronBin = path.join(APP_DIR,
-  'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron');
+console.log('Building Transcriber…');
+execFileSync(path.join(MAC_DIR, 'scripts/bundle.sh'), { stdio: 'inherit' });
 
-const SAMPLE = path.join(APP_DIR,
-  'node_modules/nodejs-whisper/cpp/whisper.cpp/samples/jfk.mp3');
-
-console.log('Launching Transcriber…');
-const app = await electron.launch({
-  executablePath: electronBin,
-  args: [APP_DIR],
-  env: { ...process.env },
-  timeout: 30_000,
-});
-
-// Wait for the main window to be ready
-const page = await app.firstWindow();
-await page.waitForSelector('#dropzone', { timeout: 15_000 });
-console.log('App ready.');
-
-await page.screenshot({ path: `${SHOT_DIR}/01-initial.png` });
-console.log('Screenshot: 01-initial.png');
-
-// Send file-selected event from main process
-await app.evaluate(({ webContents }, p) => {
-  const [wc] = webContents.getAllWebContents().filter(w => w.getURL().includes('index.html'));
-  if (wc) wc.send('file-selected', p);
-}, SAMPLE);
-
-await page.waitForSelector('body[data-state="loaded"]', { timeout: 5_000 });
-await page.screenshot({ path: `${SHOT_DIR}/02-file-loaded.png` });
-console.log('Screenshot: 02-file-loaded.png — file loaded, starting transcription…');
-
-// Click transcribe
-await page.evaluate(() => document.getElementById('transcribe-btn').click());
-
-// Wait for transcription to complete (app moves to the transcribed state)
-// Timeout generous because model download may happen first
-await page.waitForSelector('body[data-state="transcribed"]', { timeout: 600_000 });
-await page.screenshot({ path: `${SHOT_DIR}/03-result.png` });
-console.log('Screenshot: 03-result.png');
-
-const transcript = await page.evaluate(() =>
-  document.getElementById('transcript')?.value ?? '(empty)');
-console.log('\n── Transcript ──────────────────────────');
-console.log(transcript);
-console.log('────────────────────────────────────────\n');
-
-// Verify the Export menu is offered once there's a transcript
-console.log('Export menu visible:', await page.isVisible('#export-btn'));
-
-await app.close();
+const args = process.argv.includes('--frame') ? ['--frame'] : [];
+const shot = path.join(SHOT_DIR, '01-initial.png');
+execFileSync(path.join(MAC_DIR, 'scripts/smoke.sh'), [...args, shot], { stdio: 'inherit' });
 console.log('Done.');
