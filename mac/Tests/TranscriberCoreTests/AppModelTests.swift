@@ -1822,6 +1822,43 @@ extension AppModelTests {
         #expect(rig.model.toast == "Translation complete")
     }
 
+    /// The text's language is guessed off the main actor (it takes a while for a long
+    /// transcript); Translate stays blocked meanwhile, and a close during it drops it.
+    @Test func theGuessRunsOffTheMainActorAndACloseDropsIt() async throws {
+        let (rig, translator) = frenchRig()
+        rig.model.settings.language = "auto"
+        await rig.transcribedTalk()
+        let gate = Gate()
+        let onMain = Locked<Bool?>(nil)
+        rig.model.guessTranslationSource = { language, text in
+            onMain.set(pthread_main_np() != 0)
+            await gate.wait()
+            return translationSource(runLanguage: language, text: text)
+        }
+        let first = Task { await rig.model.translateTranscript() }
+        await until("guessing") { onMain.get != nil }
+        #expect(onMain.get == false)
+        #expect(rig.model.translating)
+        await rig.model.translateTranscript() // a double tap is ignored
+        rig.model.close()
+        await gate.open()
+        await first.value
+        #expect(translator.calls.isEmpty)
+        #expect(rig.model.toast == nil)
+        #expect(!rig.model.translating)
+        #expect(rig.model.state == .empty)
+    }
+
+    @Test func aGuessOfEnglishEndsTheTranslatingState() async throws {
+        let (rig, translator) = frenchRig(text: englishText)
+        rig.model.settings.language = "auto"
+        await rig.transcribedTalk()
+        await rig.model.translateTranscript()
+        #expect(translator.calls.isEmpty)
+        #expect(!rig.model.translating)
+        #expect(rig.model.toast == "Translation complete")
+    }
+
     @Test func offerFollowsTheSettingsTheRunStartedWith() async {
         let (rig, _) = frenchRig()
         await rig.transcribedTalk()

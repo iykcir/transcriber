@@ -99,6 +99,29 @@ import Testing
         #expect(translationSource(runLanguage: nil, text: mixedText) == nil)
     }
 
+    /// Chatty speech is mostly very short sentences, which the recognizer alone spreads over
+    /// other languages; read in chunks of 120+ letters it is plainly English (or French).
+    @Test func conversationalTextOfShortSentencesHasItsLanguage() {
+        let chat = "Yeah. OK. Right. So, um, I think we should go. Sure. Totally. Mm-hmm. No, that's fine. Cool. Thanks. Yep. Got it. Okay, bye."
+        let meeting = "Yeah. So the thing is, we have the numbers. Okay. Right. Um, can you share your screen? Sure. Yep, I see it. Great. So Q3 was up. Nice. Mm. And the churn? Lower. Good. Okay, next."
+        let frenchChat = "Oui. D'accord. Bon. Alors, on y va. Merci. C'est ça. Voilà. Non, non. Très bien. À demain."
+        #expect(confidentLanguage(of: chat) == "en")
+        #expect(confidentLanguage(of: meeting) == "en")
+        #expect(confidentLanguage(of: frenchChat) == "fr")
+        #expect(translationSource(runLanguage: nil, text: meeting) == "en")
+    }
+
+    private let traditionalChinese = "大家好，歡迎今天來參加會議。我們將討論明年的預算和這個專案的進度。"
+    private let simplifiedChinese = "大家好，欢迎今天来参加会议。我们将讨论明年的预算和这个项目的进度。"
+
+    /// whisper says only "zh": the script comes from the text, or is left to the translator.
+    @Test func whispersChineseGetsItsScriptFromTheText() {
+        #expect(translationSource(runLanguage: "zh", text: traditionalChinese) == "zh-Hant")
+        #expect(translationSource(runLanguage: "zh", text: simplifiedChinese) == "zh-Hans")
+        #expect(translationSource(runLanguage: "zh", text: "OK") == nil)
+        #expect(translationSource(runLanguage: "zh", text: englishParagraph) == nil)
+    }
+
     @Test func theRunsLanguageWinsOverTheText() {
         #expect(translationSource(runLanguage: "de", text: frenchParagraph) == "de")
         #expect(translationSource(runLanguage: "fr", text: "OK") == "fr")

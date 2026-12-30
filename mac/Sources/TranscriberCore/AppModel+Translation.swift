@@ -17,19 +17,27 @@ extension AppModel {
         let pieces = text.paragraphs
         guard !pieces.isEmpty else { return }
         errorMessage = nil
-        // Already English: Electron's Google call returned it unchanged, and Apple's
-        // translator refuses English to English, so there is nothing to run.
-        let source = translationSource(runLanguage: transcriptLanguage, text: pieces.joined(separator: "\n"))
-        if source == "en" {
-            translateOffered = false
-            showToast(translationCompleteToast)
-            return
-        }
         translateRun += 1
         let run = translateRun
         let generation = mediaGeneration
         let historyID = currentHistoryID
+        // Set before the guess, so a second tap is ignored while it runs.
         translating = true
+        // Off the main actor: weighing a long transcript's language takes a while. A close,
+        // new media or cancel meanwhile bumps `translateRun`, which drops the result.
+        let guess = guessTranslationSource
+        let language = transcriptLanguage
+        let joined = pieces.joined(separator: "\n")
+        let source = await Task.detached { await guess(language, joined) }.value
+        guard run == translateRun else { return }
+        // Already English: Electron's Google call returned it unchanged, and Apple's
+        // translator refuses English to English, so there is nothing to run.
+        if source == "en" {
+            translating = false
+            translateOffered = false
+            showToast(translationCompleteToast)
+            return
+        }
         let task = Task { try await translator.translate(pieces, from: source) }
         translateTask = task
         let result = await task.result

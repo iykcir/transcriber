@@ -95,6 +95,11 @@ public final class AppModel {
     /// The language the transcript is in when known from the run that made it (see
     /// `runLanguage`); nil for a reopened recent. Cleared with the media.
     @ObservationIgnored var transcriptLanguage: String?
+    /// Picks the language to translate from (`translationSource`). Run off the main actor:
+    /// weighing a long transcript's language takes a while. Replaceable for tests.
+    @ObservationIgnored var guessTranslationSource: @Sendable (String?, String) async -> String? = {
+        translationSource(runLanguage: $0, text: $1)
+    }
     /// What whisper detected in the run in progress.
     @ObservationIgnored private var detectedRunLanguage: String?
     @ObservationIgnored var translateRun = 0

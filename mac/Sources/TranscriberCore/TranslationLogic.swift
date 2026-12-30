@@ -124,9 +124,15 @@ public struct TranslatableText: Sendable, Equatable {
 /// The language to translate from, or nil to let the translator detect it. A wrong guess is
 /// costly (the translation replaces the transcript and its history entry), so the order is:
 /// the language of the run that made this transcript (`runLanguage`), else the text's
-/// language only when `confidentLanguage` is sure of it.
+/// language only when `confidentLanguage` is sure of it. whisper's "zh" names no script, so
+/// the script (zh-Hans or zh-Hant) comes from the text, or nil when it can't be told.
+/// Weighing the text takes a while for a long transcript: call it off the main actor.
 public func translationSource(runLanguage: String?, text: String) -> String? {
-    runLanguage ?? confidentLanguage(of: text)
+    if runLanguage == "zh" {
+        let guess = confidentLanguage(of: text)
+        return guess == "zh-Hans" || guess == "zh-Hant" ? guess : nil
+    }
+    return runLanguage ?? confidentLanguage(of: text)
 }
 
 /// The language a transcription run's text is in: English when whisper translated it, else
@@ -138,28 +144,38 @@ public func runLanguage(detected: String?, settings: Settings) -> String? {
     return settings.language.isEmpty || settings.language == "auto" ? nil : settings.language
 }
 
-/// The text's language ("en", "fr", "zh-Hans"…) when there is enough of it (at least
+/// The text's language ("en", "fr", "zh-Hant"…) when there is enough of it (at least
 /// `minLetters` letters) and one language makes up at least `minShare` of it; otherwise nil.
-/// Weighed sentence by sentence over the whole text: the recognizer alone reads only the
-/// start of a long text, and misreads short text ("OK" is Polish to it).
-public func confidentLanguage(of text: String, minLetters: Int = 20, minShare: Double = 0.8) -> String? {
+/// Weighed over the whole text in chunks of whole sentences with at least `chunkLetters`
+/// letters each: the recognizer alone reads only the start of a long text, and misreads short
+/// text ("OK" is Polish to it), which chatty speech is full of ("Yeah. OK. Right.").
+public func confidentLanguage(of text: String, minLetters: Int = 20, minShare: Double = 0.8,
+                              chunkLetters: Int = 120) -> String? {
     let letters = text.reduce(0) { $1.isLetter ? $0 + 1 : $0 }
     guard letters >= minLetters else { return nil }
     var weights: [NLLanguage: Double] = [:]
     let recognizer = NLLanguageRecognizer()
+    var chunk = "", chunkWeight = 0
+    func weigh() {
+        guard chunkWeight > 0 else { return }
+        recognizer.reset()
+        recognizer.processString(chunk)
+        for (language, p) in recognizer.languageHypotheses(withMaximum: 3) {
+            weights[language, default: 0] += p * Double(chunkWeight)
+        }
+        chunk = ""
+        chunkWeight = 0
+    }
     let sentences = NLTokenizer(unit: .sentence)
     sentences.string = text
     sentences.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
         let sentence = text[range]
-        let weight = Double(sentence.reduce(0) { $1.isLetter ? $0 + 1 : $0 })
-        guard weight > 0 else { return true }
-        recognizer.reset()
-        recognizer.processString(String(sentence))
-        for (language, p) in recognizer.languageHypotheses(withMaximum: 3) {
-            weights[language, default: 0] += p * weight
-        }
+        chunk += sentence
+        chunkWeight += sentence.reduce(0) { $1.isLetter ? $0 + 1 : $0 }
+        if chunkWeight >= chunkLetters { weigh() }
         return true
     }
+    weigh()
     guard let (top, weight) = weights.max(by: { $0.value < $1.value }),
           top != .undetermined, weight / Double(letters) >= minShare else { return nil }
     return top.rawValue
