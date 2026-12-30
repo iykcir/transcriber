@@ -53,7 +53,7 @@ A quick read on what a recording covers, so you can decide whether it's worth li
 
 Switch the card between **Overview** and **Notes**. Notes keep the overview and topics but add 3–6 points under each topic: the names, numbers, decisions and quotes from that part, like notes someone took while listening. Each transcript keeps both, so once you've made them, switching back and forth is instant. Switching to one you haven't made yet shows a **Make notes** (or **Make overview**) button; nothing is sent until you click it.
 
-- **Summarize** in the toolbar above the transcript creates one, of whichever kind you last picked on the switch. It's grayed out until you add an API key. **⟳** on the card makes a new one of the kind on screen, for example after editing or translating the transcript. **▾** folds the card away, and the app remembers that choice.
+- **Summarize** in the toolbar above the transcript creates one, of whichever kind you last picked on the switch. It's grayed out until you add an API key. The circular-arrow button on the card makes a new one of the kind on screen, for example after editing or translating the transcript. Clicking **Summary** on the card folds it away, and the app remembers that choice.
 - **Summarize automatically after transcribing** (Settings) creates a summary as soon as each transcription finishes; choose whether it makes an Overview or Notes.
 - Summaries are saved with recent transcripts and included at the top of TXT, Markdown, DOCX and PDF exports: whichever kind is on screen, with notes' points nested under their topics.
 
@@ -78,6 +78,8 @@ From the **Export** menu in the toolbar above the transcript (⌘S): TXT · Mark
 ## Requirements
 
 Summaries need an Anthropic API key and an internet connection; everything else works offline.
+
+Download the latest DMG from [Releases](https://github.com/iykcir/transcriber/releases/latest), open it and drag Transcriber to Applications.
 
 To use the packaged app (DMG), just macOS 15 (Sequoia) or later on Apple Silicon — ffmpeg ships bundled, and yt-dlp is downloaded automatically on first YouTube use and kept up to date, so neither needs a separate install. On macOS 13.3–14, use [Transcriber 1.16.3](https://github.com/iykcir/transcriber/releases/tag/v1.16.3), the last version that supports them.
 
