@@ -985,6 +985,33 @@ private func settle() async {
         #expect(rig.model.recordingPanel == nil)
     }
 
+    /// A Stop before the hint could show (the first seconds, or while the stream starts) with
+    /// nothing heard is just a Stop: no denied banner.
+    @Test func aQuickSilentSystemAudioStopShowsNoError() async throws {
+        let rig = Rig()
+        rig.configureRecorder = { $0.receivedAudio = false; $0.endReturnsNil = true }
+        await rig.model.startRecording(.systemAudio)
+        let recorder = try #require(rig.recorders.first)
+        recorder.elapsedValue = 2.9
+        await until("timer") { rig.model.recordingElapsed == 2.9 }
+        await rig.model.stopRecording()
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.errorMessage == nil)
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+    }
+
+    @Test func aSilentSystemAudioStopAtTheHintDelayShowsTheDeniedCopy() async throws {
+        let rig = Rig()
+        rig.configureRecorder = { $0.receivedAudio = false; $0.endReturnsNil = true }
+        await rig.model.startRecording(.systemAudio)
+        let recorder = try #require(rig.recorders.first)
+        recorder.elapsedValue = 3
+        await until("hint") { rig.model.recordingPanel?.hint != nil }
+        await rig.model.stopRecording()
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.errorMessage == recordingErrorMessage(RecordingError.noSystemAudio, source: .systemAudio))
+    }
+
     @Test func cancelDeletesTheFileAndReturnsToEmpty() async throws {
         let rig = Rig()
         await rig.loadTalk()

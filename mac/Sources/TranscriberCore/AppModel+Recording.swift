@@ -72,17 +72,21 @@ extension AppModel {
     }
 
     /// Stops the recorder, finishes its file and loads it. With nothing recorded, an
-    /// interruption's error shows, or for system audio that never heard a sample the denied
-    /// copy (otherwise a plain Stop just returns to empty); a failure to finish the file
-    /// always shows.
+    /// interruption's error shows, or for system audio that heard nothing for at least the hint
+    /// delay the denied copy (otherwise a plain Stop just returns to empty); a failure to
+    /// finish the file always shows.
     private func finish(_ recorder: any AudioRecording, interruption: Error?) async {
         let source = recordingSource ?? .microphone
         recordingStopping = true
         stopRecordingTicker()
         let generation = mediaGeneration
+        // Read before `end()`, which stops the recorder's clock.
+        let elapsed = recorder.elapsed
         let result: Result<URL?, Error>
         do { result = .success(try await recorder.end()) } catch { result = .failure(error) }
-        let heardNothing = source == .systemAudio && !recorder.receivedAudio
+        // Only once the hint could show: a Stop in the first seconds (or while the stream
+        // starts) with nothing heard yet is just a Stop.
+        let heardNothing = source == .systemAudio && !recorder.receivedAudio && elapsed >= noAudioHintDelay
         // The window closed (or the app quit) while the file was finishing: nothing loads it.
         guard generation == mediaGeneration, activeRecorder === recorder, state == .recording else {
             removeRecording(recorder.fileURL)
