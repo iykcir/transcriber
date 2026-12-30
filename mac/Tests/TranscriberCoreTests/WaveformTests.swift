@@ -25,9 +25,17 @@ private struct Rig {
         ((try? String(contentsOf: logs.appendingPathComponent(name), encoding: .utf8)) ?? "")
             .split(separator: "\n").map(String.init)
     }
-    func setSlowConversion(_ on: Bool) {
-        let f = logs.appendingPathComponent("slow")
+    /// While `blocked`, a conversion from a cached .wav waits until `release()`.
+    func setBlocked(_ on: Bool) {
+        let f = logs.appendingPathComponent("block")
         if on { try? Data().write(to: f) } else { try? FileManager.default.removeItem(at: f) }
+    }
+    func release() { try? Data().write(to: logs.appendingPathComponent("release")) }
+    func setYtdlpSeconds(_ s: String) { try? s.write(to: logs.appendingPathComponent("ytsleep"), atomically: true, encoding: .utf8) }
+    func waitUntil(_ what: String, _ cond: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !cond(), Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(cond(), Comment(rawValue: what))
     }
     func previewFiles() -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: temp.path)) ?? []).filter { $0.hasPrefix("whisper-") }
@@ -45,13 +53,15 @@ private struct Rig {
         echo "$*" >> \(L)/ffmpeg.log
         \(ffmpegFails ? "exit 1" : "")
         for a in "$@"; do [ "$a" = pipe:1 ] && { head -c 16000 /dev/zero; exit 0; }; done
-        [ -e \(L)/slow ] && sleep 1
         prev=""; for a in "$@"; do [ "$prev" = -i ] && in="$a"; prev="$a"; out="$a"; done
+        if [ -e \(L)/block ] && [[ "$in" == *.wav ]]; then
+          for i in $(seq 1 400); do [ -e \(L)/release ] && break; sleep 0.05; done
+        fi
         cp "$in" "$out"
         """)
         try install("yt-dlp", in: ytDir, """
         echo "$*" >> \(L)/ytdlp.log
-        sleep \(ytdlpSeconds)
+        sleep $(cat \(L)/ytsleep)
         prev=""; for a in "$@"; do [ "$prev" = -o ] && t="$a"; prev="$a"; done
         echo audio > "$(echo "$t" | sed 's/%(ext)s/m4a/')"
         """)
@@ -59,6 +69,7 @@ private struct Rig {
         echo "whisper $*" >> \(L)/whisper.log
         echo '[00:00:00.000 --> 00:00:01.000]  Hello.'
         """)
+        try ytdlpSeconds.write(to: logs.appendingPathComponent("ytsleep"), atomically: true, encoding: .utf8)
         try Data("m".utf8).write(to: models.appendingPathComponent(WhisperModel.base.fileName))
     }
 
@@ -168,16 +179,67 @@ private struct Rig {
         let rig = try Rig()
         let engine = rig.engine()
         let (_, a) = try await engine.waveform(for: .remote(yt1), buckets: 50)
-        rig.setSlowConversion(true)
+        rig.setBlocked(true)
         let job = Task { try await rig.transcribe(engine, yt1) }
-        try await Task.sleep(for: .milliseconds(300))  // ffmpeg is converting from the cache
-        let other = Task { try await engine.waveform(for: .remote(yt2), buckets: 50) }
-        try await Task.sleep(for: .milliseconds(300))  // yt2's download began, evicting yt1's cache
+        // ffmpeg is now stuck converting from yt1's cache.
+        try await rig.waitUntil("transcribe conversion started") { rig.ffmpegCalls.contains { $0.contains("-i \(a.path) -ss") } }
+        let (_, b) = try await engine.waveform(for: .remote(yt2), buckets: 50)  // evicts yt1's cache
+        #expect(rig.ytdlpCalls == 2)
         #expect(FileManager.default.fileExists(atPath: a.path))  // still in use by the transcribe
+        #expect(FileManager.default.fileExists(atPath: b.path))
+        rig.release()
         _ = try await job.value
-        let (_, b) = try await other.value
         #expect(!FileManager.default.fileExists(atPath: a.path))  // removed once the transcribe finished
         #expect(FileManager.default.fileExists(atPath: b.path))
+    }
+
+    @Test func aCallerJoiningACancelledDownloadStartsItsOwn() async throws {
+        let rig = try Rig(ytdlpSeconds: "30")
+        let engine = rig.engine()
+        let preview = Task { try await engine.waveform(for: .remote(yt1), buckets: 50) }
+        try await rig.waitUntil("first yt-dlp started") { rig.ytdlpCalls == 1 }
+        rig.setYtdlpSeconds("0.2")
+        preview.cancel()  // the only waiter leaves; the dying download is still winding down
+        try await Task.sleep(for: .milliseconds(30))
+        let text = try await rig.transcribe(engine, yt1)
+        #expect(text.contains("Hello"))
+        #expect(rig.ytdlpCalls == 2)
+        await #expect(throws: CancellationError.self) { try await preview.value }
+
+        // The same for a second preview.
+        rig.setYtdlpSeconds("30")
+        let again = Task { try await engine.waveform(for: .remote(yt2), buckets: 50) }
+        try await rig.waitUntil("yt2 started") { rig.ytdlpCalls == 3 }
+        again.cancel()
+        rig.setYtdlpSeconds("0.2")
+        let (wf, _) = try await engine.waveform(for: .remote(yt2), buckets: 50)
+        #expect(wf.peaks.count == 50)
+    }
+
+    @Test func clearingTheCacheDoesNotKillADownloadACallerJoined() async throws {
+        let rig = try Rig(ytdlpSeconds: "0.8")
+        let engine = rig.engine()
+        let preview = Task { try await engine.waveform(for: .remote(yt1), buckets: 50) }
+        try await rig.waitUntil("yt-dlp started") { rig.ytdlpCalls == 1 }
+        let job = Task { try await rig.transcribe(engine, yt1) }
+        try await Task.sleep(for: .milliseconds(150))
+        await engine.clearPreviewCache()
+        let text = try await job.value
+        _ = try await preview.value
+        #expect(text.contains("Hello"))
+        #expect(rig.ytdlpCalls == 1)
+        #expect(rig.previewFiles().isEmpty)  // the file was not kept as the cache
+    }
+
+    @Test func clearingTheCacheAbortsADownloadNobodyWaitsFor() async throws {
+        let rig = try Rig(ytdlpSeconds: "30")
+        let engine = rig.engine()
+        let preview = Task { try await engine.waveform(for: .remote(yt1), buckets: 50) }
+        try await rig.waitUntil("yt-dlp started") { rig.ytdlpCalls == 1 }
+        preview.cancel()
+        _ = try? await preview.value
+        await engine.clearPreviewCache()
+        #expect(rig.previewFiles().isEmpty)
     }
 
     @Test func cancellingAPreviewLeavesNoFiles() async throws {

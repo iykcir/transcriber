@@ -141,11 +141,22 @@ private final class YtJob: @unchecked Sendable {
     }
 
     let token = UUID()
+    /// Where the download will be written.
+    let wav: URL
     private let lock = NSLock()
     private var waiters: [UUID: Waiter] = [:]
     private var outcome: Result<Void, Error>?
     private var task: Task<Void, Never>?
     private var taskCancelled = false
+    private var discarded = false
+
+    init(wav: URL) { self.wav = wav }
+
+    /// A job being cancelled, or whose result is no longer to be kept, must not take on new waiters.
+    var isJoinable: Bool { lock.withLock { !taskCancelled && !discarded } }
+    var isDiscarded: Bool { lock.withLock { discarded } }
+    var hasLiveWaiters: Bool { lock.withLock { waiters.values.contains { !$0.cancelled } } }
+    func discard() { lock.withLock { discarded = true } }
 
     /// Called on the engine actor before the first suspension, so a waiter is counted from the start.
     func register(_ id: UUID) { lock.withLock { waiters[id] = Waiter() } }
@@ -195,14 +206,17 @@ private final class YtJob: @unchecked Sendable {
         }
     }
 
-    func finish(_ result: Result<Void, Error>) {
-        let pending: [(CheckedContinuation<Void, Error>, Bool)] = lock.withLock {
+    /// Resumes every waiter; returns how many will receive the result (not cancelled).
+    @discardableResult
+    func finish(_ result: Result<Void, Error>) -> Int {
+        let (pending, live): ([(CheckedContinuation<Void, Error>, Bool)], Int) = lock.withLock {
             outcome = result
             var out: [(CheckedContinuation<Void, Error>, Bool)] = []
             for (id, w) in waiters { if let c = w.cont { out.append((c, w.cancelled)); waiters[id] = nil } }
-            return out
+            return (out, waiters.values.filter { !$0.cancelled }.count + out.filter { !$0.1 }.count)
         }
         for (cont, cancelled) in pending { cont.resume(with: cancelled ? .failure(CancellationError()) : result) }
+        return live
     }
 }
 
@@ -310,7 +324,10 @@ public actor TranscriptionEngine: TranscriptionServing {
 
     /// Deletes the cached YouTube preview (once nothing is using it) and abandons any download for one.
     public func clearPreviewCache() {
-        for job in ytJobs.values { job.abort() }
+        for job in ytJobs.values {
+            // A caller that joined the download still gets its file; it is just not kept afterwards.
+            if job.hasLiveWaiters { job.discard() } else { job.abort() }
+        }
         if let c = ytCache { evict(c) }
         ytCache = nil
     }
@@ -345,7 +362,7 @@ public actor TranscriptionEngine: TranscriptionServing {
                 return c.wav
             }
             let job: YtJob
-            if let existing = ytJobs[url] {
+            if let existing = ytJobs[url], existing.isJoinable {
                 job = existing
             } else if create {
                 job = startYouTubeJob(url)
@@ -354,7 +371,18 @@ public actor TranscriptionEngine: TranscriptionServing {
             }
             let id = UUID()
             job.register(id)
-            try await job.wait(id)
+            do {
+                try await job.wait(id)
+            } catch is CancellationError {
+                // Our own cancellation ends the call (checked at the top); a job that was cancelled
+                // by someone else's departure is simply retried.
+                continue
+            }
+            if job.isDiscarded {
+                // finishYouTubeJob already leased the file for every caller still waiting.
+                if Task.isCancelled { releaseCache(job.wav); throw CancellationError() }
+                return job.wav
+            }
         }
         throw TranscribeError.urlLoadFailed  // evicted again and again by other previews
     }
@@ -364,9 +392,9 @@ public actor TranscriptionEngine: TranscriptionServing {
             evict(old)
             ytCache = nil
         }
-        let job = YtJob()
         let stamp = "whisper-yt-preview-\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString)"
         let wav = tempDir.appendingPathComponent("\(stamp).wav")
+        let job = YtJob(wav: wav)
         let task = Task.detached { [self] in
             let outcome: Result<Void, Error>
             do {
@@ -385,11 +413,20 @@ public actor TranscriptionEngine: TranscriptionServing {
 
     private func finishYouTubeJob(_ job: YtJob, url: URL, wav: URL, outcome: Result<Void, Error>) {
         if ytJobs[url]?.token == job.token { ytJobs[url] = nil }
-        if case .success = outcome {
+        let live = job.finish(outcome)
+        guard case .success = outcome else { return }
+        if job.isDiscarded {
+            // Not kept as the cache: lease it for the callers still waiting, and delete it after the last.
+            if live > 0 {
+                cacheLeases[wav, default: 0] += live
+                doomed.insert(wav)
+            } else {
+                try? FileManager.default.removeItem(at: wav)
+            }
+        } else {
             if let old = ytCache, old.wav != wav { evict(old) }
             ytCache = YtCache(url: url, wav: wav)
         }
-        job.finish(outcome)
     }
 
     private func releaseCache(_ wav: URL) {
