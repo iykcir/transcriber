@@ -321,6 +321,47 @@ private func settle() async {
         #expect(rig.model.state == .transcribed)
     }
 
+    /// Quitting mid-run cancels it (killing ffmpeg and whisper, deleting the temp WAV) and
+    /// waits for the run to end before the process exits.
+    @Test func cancelForQuitStopsTheRunAndWaitsForIt() async throws {
+        let rig = Rig()
+        let sawCancel = Locked(false)
+        rig.engine.transcribeHandler.set({ _, _ in
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+            sawCancel.set(true)
+            throw CancellationError()
+        })
+        await rig.loadTalk()
+        let run = Task { await rig.model.transcribe() }
+        await until("transcribing") { rig.model.state == .transcribing }
+        let stateAfter = await quitting(rig.model)
+        #expect(sawCancel.get == true)
+        #expect(stateAfter == .loaded)
+        await run.value
+    }
+
+    /// Calls `cancelForQuit` the way AppKit delivers willTerminate: from a run loop source on
+    /// the main thread, not from inside a main-queue job (which a nested run loop can't drain
+    /// around). Returns the state right after it returned.
+    private func quitting(_ model: AppModel) async -> AppState {
+        await withCheckedContinuation { c in
+            RunLoop.main.perform {
+                MainActor.assumeIsolated {
+                    model.cancelForQuit(timeout: 2)
+                    c.resume(returning: model.state)
+                }
+            }
+        }
+    }
+
+    @Test func cancelForQuitDoesNothingWhenNotTranscribing() async {
+        let rig = Rig()
+        await rig.loadTalk()
+        rig.model.cancelForQuit(timeout: 2)
+        #expect(rig.model.state == .loaded)
+        #expect(rig.model.progressLabel == nil)
+    }
+
     @Test func remoteLinkLoadsAsStream() async throws {
         let rig = Rig()
         await rig.model.loadLink("  https://example.com/audio/show%20one.mp3  ")

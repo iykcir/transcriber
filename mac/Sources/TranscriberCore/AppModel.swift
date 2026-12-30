@@ -411,6 +411,19 @@ public final class AppModel {
         transcribeTask?.cancel()
     }
 
+    /// At quit: cancels a run (the process tree kill stops ffmpeg and whisper) and runs the
+    /// main run loop for up to `timeout` seconds while it winds down, so the engine deletes its
+    /// temp WAV before the process exits. A model download in progress isn't interrupted, so
+    /// the wait can run out.
+    public func cancelForQuit(timeout: TimeInterval = 3) {
+        guard state == .transcribing else { return }
+        cancel()
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while state == .transcribing, Date() < deadline {
+            RunLoop.main.run(mode: .default, before: min(deadline, Date(timeIntervalSinceNow: 0.05)))
+        }
+    }
+
     private func apply(_ event: TranscribeEvent, run: Int, generation: Int, isStream: Bool) {
         guard run == transcribeRun, generation == mediaGeneration,
               state == .transcribing, !cancelling else { return }

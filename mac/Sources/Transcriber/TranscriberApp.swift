@@ -79,7 +79,8 @@ final class AppShell {
         dock.track(model)
         model.onJobFinished = { [notifier] outcome, name in notifier.notify(outcome, name: name) }
         // A transcript edit still waiting for its debounced save is written before quitting,
-        // a recording in progress is stopped and deleted, and a translation is dropped.
+        // a recording in progress is stopped and deleted, a translation is dropped, and a
+        // transcription is cancelled (its tools killed, its temp WAV deleted).
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { _ in
@@ -88,6 +89,7 @@ final class AppShell {
                 model.flushTranscriptEdit()
                 model.abandonRecording()
                 model.cancelTranslation()
+                model.cancelForQuit()
             }
         }
         // Once per launch, unless turned off; deferred so it doesn't compete with startup.
