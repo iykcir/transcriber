@@ -42,6 +42,8 @@ public enum TranscribeEvent: Equatable, Sendable {
     case progress(Int)
     /// Times are relative to the start of the trimmed audio.
     case segment(Segment)
+    /// The language whisper detected ("fr"), once it has finished; only in auto mode.
+    case language(String)
 }
 
 public enum TranscribeError: LocalizedError, Equatable {
@@ -578,7 +580,10 @@ public actor TranscriptionEngine: TranscriptionServing {
         var raw = String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         // Filler removal is English-only ("um" is a real word in German), so in auto mode
         // it depends on the language whisper detected.
-        let spoken = (s.language.isEmpty || s.language == "auto") ? detectedLanguage(stderr) : s.language
+        let auto = s.language.isEmpty || s.language == "auto"
+        let detected = auto ? detectedLanguage(stderr) : nil
+        if let detected { onEvent(.language(detected)) }
+        let spoken = auto ? detected : s.language
         if s.removeFillers, s.translate || spoken == "en" { raw = removeFillersFromRaw(raw) }
         if raw.isEmpty { return "(no speech detected)" }
         if s.timestamps { return raw }

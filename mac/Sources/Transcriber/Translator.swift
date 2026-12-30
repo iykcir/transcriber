@@ -6,7 +6,7 @@ import TranscriberCore
 /// exists inside SwiftUI's `.translationTask`, so a request is parked here, the configuration
 /// changes to start the task, and the task's session translates the parked pieces in batches.
 ///
-/// The source is the language AppModel detected over the whole transcript, or nil to let the
+/// The source is the language AppModel chose (`translationSource`), or nil to let the
 /// framework detect it; the target is English. When the pack for the source is missing, the
 /// system asks to download it; that sheet belongs to the window the modifier is on.
 @MainActor

@@ -92,6 +92,11 @@ public final class AppModel {
     /// translated or when other media is shown.
     public internal(set) var translateOffered = false
     @ObservationIgnored var translateTask: Task<[String], Error>?
+    /// The language the transcript is in when known from the run that made it (see
+    /// `runLanguage`); nil for a reopened recent. Cleared with the media.
+    @ObservationIgnored var transcriptLanguage: String?
+    /// What whisper detected in the run in progress.
+    @ObservationIgnored private var detectedRunLanguage: String?
     @ObservationIgnored var translateRun = 0
 
     public var toolbar: ToolbarButtons {
@@ -344,6 +349,7 @@ public final class AppModel {
         errorMessage = nil
         clearSummary()
         liveSegments = []
+        detectedRunLanguage = nil
         cancelling = false
         transcribeRun += 1
         let run = transcribeRun
@@ -382,6 +388,7 @@ public final class AppModel {
         let current = self.media ?? media
         switch result {
         case .success(let text):
+            transcriptLanguage = runLanguage(detected: detectedRunLanguage, settings: request.settings)
             await finishTranscription(text, media: current, generation: generation,
                                       offerTranslation: offersTranslation(settings: request.settings))
         case .failure(let error):
@@ -411,6 +418,7 @@ public final class AppModel {
         case .downloadingModel(let pct): setProgress(.download, pct, isStream: isStream)
         case .progress(let pct): setProgress(.transcribe, pct, isStream: isStream)
         case .segment(let segment): liveSegments.append(segment)
+        case .language(let code): detectedRunLanguage = code
         }
     }
 
@@ -581,6 +589,7 @@ public final class AppModel {
         clearSummary()
         cancelTranslation()
         translateOffered = false
+        transcriptLanguage = nil
         transcript = ""
         liveSegments = []
         start = nil

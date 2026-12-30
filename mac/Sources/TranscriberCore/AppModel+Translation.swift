@@ -5,9 +5,10 @@ import Foundation
 // in src/renderer.js; the translator is Apple's on-device one instead of Google.
 
 extension AppModel {
-    /// Translates the transcript paragraph by paragraph from the language detected over the
-    /// whole text, then replaces it and saves it to the history entry. Summaries are kept.
-    /// English text is kept as it is. Ignored while a translation or summary runs.
+    /// Translates the transcript paragraph by paragraph from its language (`translationSource`:
+    /// the run's, else the text's when sure, else left to the translator), then replaces it and
+    /// saves it to the history entry. Summaries are kept. Text known to be English is kept as
+    /// it is. Ignored while a translation or summary runs.
     public func translateTranscript() async {
         guard state == .transcribed, !translating, summaryRunning == nil, let translator else { return }
         // A pending edit is saved first, so it is what gets translated and can't land later.
@@ -18,7 +19,7 @@ extension AppModel {
         errorMessage = nil
         // Already English: Electron's Google call returned it unchanged, and Apple's
         // translator refuses English to English, so there is nothing to run.
-        let source = dominantLanguage(of: pieces.joined(separator: "\n"))
+        let source = translationSource(runLanguage: transcriptLanguage, text: pieces.joined(separator: "\n"))
         if source == "en" {
             translateOffered = false
             showToast(translationCompleteToast)
@@ -43,6 +44,7 @@ extension AppModel {
                 return
             }
             replaceTranscript(translatedText)
+            transcriptLanguage = "en"
             translateOffered = false
             if let historyID, historyID == currentHistoryID {
                 if history.update(historyID, text: translatedText) {

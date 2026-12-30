@@ -119,12 +119,48 @@ public struct TranslatableText: Sendable, Equatable {
     }
 }
 
-/// The language most of the text is in ("en", "fr", "zh-Hans"…), or nil when it can't be
-/// told. Detected once over the whole transcript, so a short opening line in another
-/// language doesn't decide it.
-public func dominantLanguage(of text: String) -> String? {
+// MARK: Source language
+
+/// The language to translate from, or nil to let the translator detect it. A wrong guess is
+/// costly (the translation replaces the transcript and its history entry), so the order is:
+/// the language of the run that made this transcript (`runLanguage`), else the text's
+/// language only when `confidentLanguage` is sure of it.
+public func translationSource(runLanguage: String?, text: String) -> String? {
+    runLanguage ?? confidentLanguage(of: text)
+}
+
+/// The language a transcription run's text is in: English when whisper translated it, else
+/// the language whisper detected, else the one chosen in Settings (unless auto). Nil when
+/// unknown.
+public func runLanguage(detected: String?, settings: Settings) -> String? {
+    if settings.translate { return "en" }
+    if let detected { return detected }
+    return settings.language.isEmpty || settings.language == "auto" ? nil : settings.language
+}
+
+/// The text's language ("en", "fr", "zh-Hans"…) when there is enough of it (at least
+/// `minLetters` letters) and one language makes up at least `minShare` of it; otherwise nil.
+/// Weighed sentence by sentence over the whole text: the recognizer alone reads only the
+/// start of a long text, and misreads short text ("OK" is Polish to it).
+public func confidentLanguage(of text: String, minLetters: Int = 20, minShare: Double = 0.8) -> String? {
+    let letters = text.reduce(0) { $1.isLetter ? $0 + 1 : $0 }
+    guard letters >= minLetters else { return nil }
+    var weights: [NLLanguage: Double] = [:]
     let recognizer = NLLanguageRecognizer()
-    recognizer.processString(text)
-    guard let language = recognizer.dominantLanguage, language != .undetermined else { return nil }
-    return language.rawValue
+    let sentences = NLTokenizer(unit: .sentence)
+    sentences.string = text
+    sentences.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
+        let sentence = text[range]
+        let weight = Double(sentence.reduce(0) { $1.isLetter ? $0 + 1 : $0 })
+        guard weight > 0 else { return true }
+        recognizer.reset()
+        recognizer.processString(String(sentence))
+        for (language, p) in recognizer.languageHypotheses(withMaximum: 3) {
+            weights[language, default: 0] += p * weight
+        }
+        return true
+    }
+    guard let (top, weight) = weights.max(by: { $0.value < $1.value }),
+          top != .undetermined, weight / Double(letters) >= minShare else { return nil }
+    return top.rawValue
 }

@@ -70,13 +70,55 @@ import Testing
         #expect(t.filled(with: ["One", "Two", "Three"]) == nil)
     }
 
-    @Test func dominantLanguageOfTheWholeText() {
-        #expect(dominantLanguage(of: "Hello everyone, thank you for coming today. We will talk about the budget for next year.") == "en")
-        #expect(dominantLanguage(of: "Bonjour tout le monde, merci d'être venus aujourd'hui. Nous allons parler du budget de l'année prochaine.") == "fr")
-        // A short French opening doesn't decide a mostly English text.
-        #expect(dominantLanguage(of: "Bonjour !\nThanks everyone for joining the call this morning, let's go through the agenda and the open questions.") == "en")
-        #expect(dominantLanguage(of: "") == nil)
-        #expect(dominantLanguage(of: "1234 …") == nil)
+    // MARK: Source language
+
+    private let frenchParagraph = "Bonjour tout le monde, merci d'être venus aujourd'hui. Nous allons parler du budget de l'année prochaine."
+    private let englishParagraph = "Hello everyone, thank you for coming today. We will talk about the budget for next year."
+    /// Mostly English, with one French passage: no language reaches 0.8 of the text.
+    private let mixedText = "Thanks everyone for joining the call this morning. Let's go through the agenda for today. First, the budget numbers came in yesterday and they look good.\n\nAlors, comme je disais la semaine dernière, nous avons beaucoup de travail à faire avant la fin du mois.\n\nGreat, thank you, let's move on to the next item on the list."
+
+    @Test func shortTextHasNoConfidentLanguage() {
+        #expect(confidentLanguage(of: "OK") == nil) // NLLanguageRecognizer says "pl"
+        #expect(confidentLanguage(of: "OK. Yes. Right. Sure.") == nil)
+        #expect(confidentLanguage(of: "") == nil)
+        #expect(confidentLanguage(of: "1234 …") == nil)
+    }
+
+    @Test func longTextHasItsLanguage() {
+        #expect(confidentLanguage(of: frenchParagraph) == "fr")
+        #expect(confidentLanguage(of: englishParagraph) == "en")
+        #expect(confidentLanguage(of: "大家好，欢迎今天来参加会议。我们将讨论明年的预算。") == "zh-Hans")
+        // A short French opening doesn't make a mostly English text unsure.
+        #expect(confidentLanguage(of: "Bonjour !\nThanks everyone for joining the call this morning, let's go through the agenda and the open questions.") == "en")
+    }
+
+    /// The recognizer alone reads only the start of a long text: this one opens in English, so
+    /// it's sure it's English. Weighed over the whole text, it isn't.
+    @Test func aForeignPassageInMostlyEnglishTextIsNotConfident() {
+        #expect(confidentLanguage(of: mixedText) == nil)
+        #expect(translationSource(runLanguage: nil, text: mixedText) == nil)
+    }
+
+    @Test func theRunsLanguageWinsOverTheText() {
+        #expect(translationSource(runLanguage: "de", text: frenchParagraph) == "de")
+        #expect(translationSource(runLanguage: "fr", text: "OK") == "fr")
+        #expect(translationSource(runLanguage: nil, text: frenchParagraph) == "fr")
+        #expect(translationSource(runLanguage: nil, text: "OK") == nil)
+    }
+
+    @Test func runLanguagePrefersWhisperThenTheChosenLanguage() {
+        var s = Settings()
+        s.language = "auto"
+        #expect(runLanguage(detected: "fr", settings: s) == "fr")
+        #expect(runLanguage(detected: nil, settings: s) == nil)
+        s.language = ""
+        #expect(runLanguage(detected: nil, settings: s) == nil)
+        s.language = "de"
+        #expect(runLanguage(detected: nil, settings: s) == "de")
+        #expect(runLanguage(detected: "fr", settings: s) == "fr")
+        // whisper translated it: the text is English whatever was spoken.
+        s.translate = true
+        #expect(runLanguage(detected: "fr", settings: s) == "en")
     }
 
     @Test func errorCopy() {

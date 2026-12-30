@@ -115,7 +115,7 @@ echo 'auto-detected language: en (p = 0.97)' >&2
             .progress(0), .progress(5),
             .segment(Segment(start: 0, end: 2, text: "Hello um world.")),
             .segment(Segment(start: 2, end: 4, text: "Second line here.")),
-            .progress(52), .progress(100),
+            .progress(52), .language("en"), .progress(100),
         ])
         // Detected language is English, so the filler is removed.
         #expect(text == reflowSegments(removeFillersFromRaw(
@@ -128,8 +128,11 @@ echo 'auto-detected language: en (p = 0.97)' >&2
 
     @Test func fillersKeptForGerman() async throws {
         let rig = try Rig(whisperScript: fakeWhisper)
-        let text = try await rig.run(rig.engine(), language: "de", events: Events())
+        let events = Events()
+        let text = try await rig.run(rig.engine(), language: "de", events: events)
         #expect(text.contains("um"))
+        // Only a language whisper detected is reported; a chosen one the model already knows.
+        #expect(!events.values.contains { if case .language = $0 { true } else { false } })
     }
 
     @Test func fillersRemovedForExplicitEnglishAndKeptWhenSettingOff() async throws {

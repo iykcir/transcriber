@@ -1658,8 +1658,10 @@ extension AppModelTests {
         #expect(rig.model.state == .transcribed)
     }
 
+    /// An auto run (whisper detected nothing) of text that is confidently English.
     @Test func englishTextIsKeptWithoutATranslator() async throws {
         let (rig, translator) = frenchRig(text: englishText)
+        rig.model.settings.language = "auto"
         await rig.transcribedTalk()
         let id = try #require(rig.model.currentHistoryID)
         rig.model.errorMessage = "an old error"
@@ -1672,6 +1674,61 @@ extension AppModelTests {
         #expect(rig.model.errorMessage == nil)
         #expect(!rig.model.translating)
         #expect(!rig.model.toolbar.showTranslate)
+    }
+
+    @Test func whispersLanguageIsTheSourceEvenForShortText() async {
+        let (rig, translator) = frenchRig(text: "OK")
+        rig.model.settings.language = "auto"
+        rig.engine.transcribeHandler.set({ _, onEvent in onEvent(.language("fr")); return "OK" })
+        await rig.transcribedTalk()
+        await rig.model.translateTranscript()
+        #expect(translator.sources == ["fr"])
+    }
+
+    @Test func whisperHearingEnglishKeepsTheText() async {
+        let (rig, translator) = frenchRig(text: frenchText)
+        rig.model.settings.language = "auto"
+        rig.engine.transcribeHandler.set({ _, onEvent in onEvent(.language("en")); return frenchText })
+        await rig.transcribedTalk()
+        await rig.model.translateTranscript()
+        #expect(translator.calls.isEmpty)
+        #expect(rig.model.transcript == frenchText)
+        #expect(rig.model.toast == "Translation complete")
+    }
+
+    @Test func theLanguageChosenAtTheStartOfTheRunIsTheSource() async {
+        let (rig, translator) = frenchRig(text: "OK")
+        await rig.transcribedTalk()
+        rig.model.settings.language = "de" // changed after the run
+        await rig.model.translateTranscript()
+        #expect(translator.sources == ["fr"])
+    }
+
+    @Test func unsureTextLetsTheTranslatorDetectAndIsNotStoppedAsEnglish() async throws {
+        let mixed = "Thanks everyone for joining the call this morning. Let's go through the agenda for today. First, the budget numbers came in yesterday and they look good.\n\nAlors, comme je disais la semaine dernière, nous avons beaucoup de travail à faire avant la fin du mois.\n\nGreat, thank you, let's move on to the next item on the list."
+        let (rig, translator) = frenchRig(text: mixed)
+        rig.model.settings.language = "auto"
+        await rig.transcribedTalk()
+        await rig.model.translateTranscript()
+        #expect(translator.calls.count == 1)
+        #expect(translator.sources == [nil])
+    }
+
+    @Test func aReopenedRecentGuessesOnlyWhenSure() async throws {
+        let (rig, translator) = frenchRig()
+        rig.model.settings.language = "auto"
+        rig.engine.transcribeHandler.set({ _, onEvent in onEvent(.language("fr")); return frenchText })
+        await rig.transcribedTalk()
+        // The run's language is forgotten with the media: the recent's text decides.
+        let short = try #require(rig.history.add(name: "S", fileName: "s", source: "/s.mp3", text: "OK"))
+        rig.model.openRecent(short)
+        await rig.model.translateTranscript()
+        #expect(translator.sources == [nil])
+        let english = try #require(rig.history.add(name: "E", fileName: "e", source: "/e.mp3", text: englishText))
+        rig.model.openRecent(english)
+        await rig.model.translateTranscript()
+        #expect(translator.sources == [nil]) // kept as English, no second call
+        #expect(rig.model.toast == "Translation complete")
     }
 
     @Test func offerFollowsTheSettingsTheRunStartedWith() async {
