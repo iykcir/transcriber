@@ -1,7 +1,10 @@
+import CryptoKit
 import Foundation
 
 /// Keeps an app-managed yt-dlp in `binDir`, re-checking GitHub at most daily.
 /// The meta file format (`tag`, `checkedAt` in ms) is shared with the Electron app.
+enum YtDlpVerificationError: Error { case notMachO, sumsUnavailable, noSumLine, mismatch }
+
 public actor YtDlpManager {
     static let apiURL = URL(string: "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")!
     static let assetName = "yt-dlp_macos"
@@ -105,6 +108,7 @@ public actor YtDlpManager {
                 let url = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/download/\(tag)/\(Self.assetName)")!
                 let temp = try await download(url) { _ in }
                 defer { try? fm.removeItem(at: temp) }
+                try await verify(temp, tag: tag)
                 try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: temp.path)
                 let staged = URL(fileURLWithPath: binPath.path + ".download")
                 try? fm.removeItem(at: staged)
@@ -115,6 +119,38 @@ public actor YtDlpManager {
             }
         }
         try writeMeta(Meta(tag: tag, checkedAt: Double(nowMs())))
+    }
+
+    /// Checks the download is a Mach-O binary whose SHA-256 matches the release's `SHA2-256SUMS`.
+    private func verify(_ file: URL, tag: String) async throws {
+        let data = try Data(contentsOf: file, options: .mappedIfSafe)
+        guard data.count >= 4, Self.machOMagics.contains(Array(data.prefix(4))) else {
+            throw YtDlpVerificationError.notMachO
+        }
+        var request = URLRequest(url: URL(string: "https://github.com/yt-dlp/yt-dlp/releases/download/\(tag)/SHA2-256SUMS")!)
+        request.setValue("transcriber-app", forHTTPHeaderField: "User-Agent")
+        let (sums, response) = try await fetch(request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw YtDlpVerificationError.sumsUnavailable
+        }
+        guard let expected = Self.expectedSum(in: String(decoding: sums, as: UTF8.self), for: Self.assetName) else {
+            throw YtDlpVerificationError.noSumLine
+        }
+        let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard actual == expected else { throw YtDlpVerificationError.mismatch }
+    }
+
+    private static let machOMagics: [[UInt8]] = [
+        [0xca, 0xfe, 0xba, 0xbe], [0xfe, 0xed, 0xfa, 0xcf], [0xcf, 0xfa, 0xed, 0xfe], [0xbe, 0xba, 0xfe, 0xca],
+    ]
+
+    static func expectedSum(in text: String, for name: String) -> String? {
+        for line in text.split(whereSeparator: \.isNewline) {
+            let parts = line.split(whereSeparator: \.isWhitespace)
+            guard parts.count == 2, parts[1].hasPrefix("*") ? parts[1].dropFirst() == name[...] : parts[1] == name[...] else { continue }
+            return parts[0].lowercased()
+        }
+        return nil
     }
 
     private static func replace(_ dest: URL, with source: URL) throws {

@@ -32,7 +32,7 @@ private func fakeDownload(_ counter: Counter, bytes: String = "model") -> Downlo
     }
 }
 
-@Suite struct ModelDownloaderTests {
+@Suite(.serialized) struct ModelDownloaderTests {
     @Test func existingFileSkipsDownload() async throws {
         let dir = tempDir()
         let file = dir.appendingPathComponent("ggml-base.bin")
@@ -117,5 +117,59 @@ private func fakeDownload(_ counter: Counter, bytes: String = "model") -> Downlo
         #expect(throws: DownloadError(status: 404)) { try validateDownloadResponse(resp(404)) }
         #expect(throws: DownloadError(status: 500)) { try validateDownloadResponse(resp(500)) }
         #expect(throws: URLError.self) { try validateDownloadResponse(URLResponse()) }
+    }
+
+    @Test func realDownloadReportsMonotonicProgressToHundred() async throws {
+        let body = Data(repeating: 7, count: 4 * 1024 * 1024)
+        StubProtocol.setBody(body, status: 200)
+        let pct = Percents()
+        let file = try await downloadWithSession(URL(string: "https://stub.test/m.bin")!,
+                                                 progress: { pct.add($0) }, configuration: StubProtocol.configuration())
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(try Data(contentsOf: file) == body)
+        let v = pct.values
+        #expect(!v.isEmpty)
+        #expect(v == v.sorted())
+        #expect(Set(v).count == v.count)
+        #expect(v.last == 100)
+    }
+
+    @Test func realDownloadRejectsErrorStatus() async throws {
+        StubProtocol.setBody(Data("not found".utf8), status: 404)
+        await #expect(throws: DownloadError(status: 404)) {
+            _ = try await downloadWithSession(URL(string: "https://stub.test/m.bin")!,
+                                              progress: { _ in }, configuration: StubProtocol.configuration())
+        }
+    }
+}
+
+/// Serves a canned body in chunks with Content-Length, with no network.
+final class StubProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) private static var body = Data()
+    nonisolated(unsafe) private static var status = 200
+    private static let lock = NSLock()
+
+    static func setBody(_ b: Data, status s: Int) { lock.withLock { body = b; status = s } }
+    static func configuration() -> URLSessionConfiguration {
+        let c = URLSessionConfiguration.ephemeral
+        c.protocolClasses = [StubProtocol.self]
+        return c
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let (body, status) = Self.lock.withLock { (Self.body, Self.status) }
+        let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+                                   headerFields: ["Content-Length": "\(body.count)"])!
+        client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+        let chunk = 64 * 1024
+        var i = 0
+        while i < body.count {
+            client?.urlProtocol(self, didLoad: body.subdata(in: i..<min(i + chunk, body.count)))
+            i += chunk
+        }
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

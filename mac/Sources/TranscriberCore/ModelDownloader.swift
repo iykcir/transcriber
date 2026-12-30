@@ -19,32 +19,88 @@ func validateDownloadResponse(_ response: URLResponse) throws {
     }
 }
 
-private final class ProgressDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    let progress: @Sendable (Int) -> Void
+/// Drives one download task: reports a percent only when it changes, checks the
+/// HTTP status, and moves the finished file out of URLSession's reach before it is deleted.
+private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let progress: @Sendable (Int) -> Void
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var lastPercent = -1
+    private var result: Result<URL, Error>?
+
     init(progress: @escaping @Sendable (Int) -> Void) { self.progress = progress }
+
+    func setContinuation(_ c: CheckedContinuation<URL, Error>) { lock.withLock { continuation = c } }
+
+    private func report(_ percent: Int) {
+        let fire = lock.withLock { () -> Bool in
+            guard percent > lastPercent else { return false }
+            lastPercent = percent
+            return true
+        }
+        if fire { progress(percent) }
+    }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
         guard totalBytesExpectedToWrite > 0 else { return }
-        progress(Int((Double(totalBytesWritten) / Double(totalBytesExpectedToWrite) * 100).rounded()))
+        let pct = Int((Double(totalBytesWritten) / Double(totalBytesExpectedToWrite) * 100).rounded())
+        report(min(100, max(0, pct)))
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        let outcome: Result<URL, Error>
+        do {
+            guard let response = downloadTask.response else { throw URLError(.badServerResponse) }
+            try validateDownloadResponse(response)
+            let kept = FileManager.default.temporaryDirectory.appendingPathComponent("dl-\(UUID().uuidString)")
+            try FileManager.default.moveItem(at: location, to: kept)
+            outcome = .success(kept)
+        } catch {
+            outcome = .failure(error)
+        }
+        lock.withLock { result = outcome }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let (cont, stored) = lock.withLock { () -> (CheckedContinuation<URL, Error>?, Result<URL, Error>?) in
+            defer { continuation = nil }
+            return (continuation, result)
+        }
+        if let error {
+            if case .success(let file)? = stored { try? FileManager.default.removeItem(at: file) }
+            cont?.resume(throwing: (error as? URLError)?.code == .cancelled ? CancellationError() : error)
+        } else if let stored {
+            cont?.resume(with: stored)
+        } else {
+            cont?.resume(throwing: URLError(.unknown))
+        }
+    }
+}
+
+/// Downloads with a dedicated session so the delegate sees progress. `configuration` is injectable for tests.
+func downloadWithSession(
+    _ url: URL, progress: @escaping @Sendable (Int) -> Void, configuration: URLSessionConfiguration
+) async throws -> URL {
+    try Task.checkCancellation()
+    var request = URLRequest(url: url)
+    request.setValue("transcriber-app", forHTTPHeaderField: "User-Agent")
+    let delegate = DownloadDelegate(progress: progress)
+    let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+    defer { session.finishTasksAndInvalidate() }
+    let task = session.downloadTask(with: request)
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<URL, Error>) in
+            delegate.setContinuation(cont)
+            task.resume()
+        }
+    } onCancel: {
+        task.cancel()
+    }
 }
 
 public let defaultDownload: Download = { url, progress in
-    var request = URLRequest(url: url)
-    request.setValue("transcriber-app", forHTTPHeaderField: "User-Agent")
-    do {
-        let (file, response) = try await URLSession.shared.download(for: request, delegate: ProgressDelegate(progress: progress))
-        do { try validateDownloadResponse(response) } catch {
-            try? FileManager.default.removeItem(at: file)
-            throw error
-        }
-        return file
-    } catch let e as URLError where e.code == .cancelled {
-        throw CancellationError()
-    }
+    try await downloadWithSession(url, progress: progress, configuration: .ephemeral)
 }
 
 public struct ModelDownloader: Sendable {

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import TranscriberCore
@@ -28,19 +29,34 @@ private func release(_ tag: String, asset: Bool = true) -> Data {
     return Data(#"{"tag_name":"\#(tag)","assets":\#(assets)}"#.utf8)
 }
 
-private func okFetch(_ calls: Calls, _ body: Data, status: Int = 200) -> Fetch {
-    { req in
+private let machO = Data([0xcf, 0xfa, 0xed, 0xfe]) + Data("binary".utf8)
+
+private func hex(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
+
+private func goodSums(_ d: Data = machO) -> String {
+    "\(hex(Data("other".utf8)))  yt-dlp\n\(hex(d))  yt-dlp_macos\n"
+}
+
+private struct SumsReply { var body: Data; var status = 200; var fails = false }
+
+private func okFetch(_ calls: Calls, _ body: Data, status: Int = 200, sums: SumsReply? = nil) -> Fetch {
+    let sums = sums ?? SumsReply(body: Data(goodSums().utf8))
+    return { req in
+        if req.url!.lastPathComponent == "SHA2-256SUMS" {
+            if sums.fails { throw URLError(.notConnectedToInternet) }
+            return (sums.body, HTTPURLResponse(url: req.url!, statusCode: sums.status, httpVersion: nil, headerFields: nil)!)
+        }
         calls.fetch()
         return (body, HTTPURLResponse(url: req.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
 }
 
-private func okDownload(_ calls: Calls, delay: Duration? = nil) -> Download {
+private func okDownload(_ calls: Calls, delay: Duration? = nil, bytes: Data = machO) -> Download {
     { url, _ in
         calls.download(url)
         if let delay { try await Task.sleep(for: delay) }
         let f = FileManager.default.temporaryDirectory.appendingPathComponent("dl-\(UUID().uuidString)")
-        try Data("#!/bin/sh\n".utf8).write(to: f)
+        try bytes.write(to: f)
         return f
     }
 }
@@ -57,8 +73,8 @@ private func meta(_ bin: URL) throws -> (String?, Int64?) {
 }
 
 private func mgr(_ bin: URL, _ calls: Calls, body: Data = release("2026.10.01"), status: Int = 200,
-                 download: Download? = nil, systemPath: String? = "", extra: [String] = []) -> YtDlpManager {
-    YtDlpManager(binDir: bin, fetch: okFetch(calls, body, status: status), download: download ?? okDownload(calls),
+                 download: Download? = nil, sums: SumsReply? = nil, systemPath: String? = "", extra: [String] = []) -> YtDlpManager {
+    YtDlpManager(binDir: bin, fetch: okFetch(calls, body, status: status, sums: sums), download: download ?? okDownload(calls),
                  now: nowFn, systemPath: systemPath, extraDirs: extra)
 }
 
@@ -90,7 +106,7 @@ private func mgr(_ bin: URL, _ calls: Calls, body: Data = release("2026.10.01"),
         #expect(calls.downloadURLs[0].absoluteString == "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.01/yt-dlp_macos")
         let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
         #expect((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o755)
-        #expect(try String(contentsOf: url, encoding: .utf8) == "#!/bin/sh\n")
+        #expect(try Data(contentsOf: url) == machO)
         #expect(!FileManager.default.fileExists(atPath: url.path + ".download"))
         let m = try meta(bin)
         #expect(m.0 == "2026.10.01")
@@ -166,5 +182,47 @@ private func mgr(_ bin: URL, _ calls: Calls, body: Data = release("2026.10.01"),
         #expect(results.allSatisfy { $0?.lastPathComponent == "yt-dlp" })
         #expect(calls.fetches == 1)
         #expect(calls.downloads == 1)
+    }
+
+    private func expectRejected(sums: SumsReply? = nil, bytes: Data = machO) async throws {
+        let bin = tempDir(), calls = Calls()
+        try seed(bin, tag: "2026.09.01", checkedAt: 0)
+        let metaBefore = try Data(contentsOf: bin.appendingPathComponent("yt-dlp-meta.json"))
+        let m = mgr(bin, calls, download: okDownload(calls, bytes: bytes), sums: sums)
+        let url = await m.ensure()
+        #expect(calls.downloads == 1)
+        #expect(try String(contentsOf: #require(url), encoding: .utf8) == "old")
+        #expect(try Data(contentsOf: bin.appendingPathComponent("yt-dlp-meta.json")) == metaBefore)
+        let left = try FileManager.default.contentsOfDirectory(atPath: bin.path).sorted()
+        #expect(left == ["yt-dlp", "yt-dlp-meta.json"])
+    }
+
+    @Test func mismatchedSumKeepsOldBinary() async throws {
+        try await expectRejected(sums: SumsReply(body: Data(goodSums(Data("zzz".utf8)).utf8)))
+    }
+
+    @Test func missingSumLineKeepsOldBinary() async throws {
+        try await expectRejected(sums: SumsReply(body: Data("\(hex(machO))  yt-dlp\n".utf8)))
+    }
+
+    @Test func nonMachOBodyKeepsOldBinary() async throws {
+        let html = Data("<html>404</html>".utf8)
+        try await expectRejected(sums: SumsReply(body: Data(goodSums(html).utf8)), bytes: html)
+    }
+
+    @Test func emptyBodyKeepsOldBinary() async throws {
+        try await expectRejected(sums: SumsReply(body: Data(goodSums(Data()).utf8)), bytes: Data())
+    }
+
+    @Test func sumsFetchFailureKeepsOldBinary() async throws {
+        try await expectRejected(sums: SumsReply(body: Data(), fails: true))
+    }
+
+    @Test func sumsHttpErrorKeepsOldBinary() async throws {
+        try await expectRejected(sums: SumsReply(body: Data(goodSums().utf8), status: 404))
+    }
+
+    @Test func sumsLineWithStarPrefixAndUppercaseMatches() {
+        #expect(YtDlpManager.expectedSum(in: "ABCD *yt-dlp_macos\n", for: "yt-dlp_macos") == "abcd")
     }
 }
