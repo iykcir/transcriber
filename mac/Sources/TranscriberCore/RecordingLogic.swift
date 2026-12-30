@@ -12,7 +12,8 @@ public enum RecordingError: Error, Equatable, Sendable {
     case micFailed(String)
     /// Screen Recording permission is missing (`CGPreflightScreenCaptureAccess()` is false).
     case screenDenied
-    /// The stream started but no audio arrived in time: System Audio Recording is denied.
+    /// A system-audio recording was stopped without a single audio sample: nothing was playing,
+    /// or System Audio Recording is denied.
     case noSystemAudio
     case captureFailed(String)
 }
@@ -24,6 +25,9 @@ public protocol AudioRecording: AnyObject {
     var fileURL: URL { get }
     /// Seconds recorded so far, from the recorder's own clock; 0 before it starts.
     var elapsed: TimeInterval { get }
+    /// True once any audio arrived. The microphone always delivers; system audio only while
+    /// something plays (and never without permission).
+    var receivedAudio: Bool { get }
     /// Set by AppModel: called on the main actor when capture fails mid-recording.
     var onInterrupted: ((Error) -> Void)? { get set }
     /// Starts capturing; throws a `RecordingError` (or another error) when it can't.
@@ -82,11 +86,33 @@ public func recordingFileURL(in dir: URL, now: Date = .now) -> URL {
 public struct RecordingPanel: Equatable, Sendable {
     public let label: String
     public let timer: String
+    /// Shown under the label while a system-audio recording has heard nothing (`noAudioHint`).
+    public let hint: String?
+
+    public init(label: String, timer: String, hint: String? = nil) {
+        self.label = label
+        self.timer = timer
+        self.hint = hint
+    }
 }
 
-public func recordingPanel(state: AppState, source: RecordingSource?, elapsed: TimeInterval) -> RecordingPanel? {
+public func recordingPanel(state: AppState, source: RecordingSource?, elapsed: TimeInterval,
+                           hint: String? = nil) -> RecordingPanel? {
     guard state == .recording, let source else { return nil }
-    return RecordingPanel(label: recordingLabel(source), timer: formatRecordingTime(elapsed))
+    return RecordingPanel(label: recordingLabel(source), timer: formatRecordingTime(elapsed), hint: hint)
+}
+
+public let noAudioHint = "Nothing heard yet — play some audio. If it's playing, check System Settings › Privacy & Security › Screen & System Audio Recording."
+
+/// How long a system-audio recording may stay silent before the hint shows.
+public let noAudioHintDelay: TimeInterval = 3
+
+/// The hint for a system-audio recording that has heard nothing for `noAudioHintDelay`
+/// seconds of its own clock. Not an error: it keeps recording, since ScreenCaptureKit only
+/// delivers audio while something plays.
+public func recordingHint(source: RecordingSource?, elapsed: TimeInterval, receivedAudio: Bool) -> String? {
+    guard source == .systemAudio, !receivedAudio, elapsed >= noAudioHintDelay else { return nil }
+    return noAudioHint
 }
 
 /// Record mic and System audio sit in the empty drop zone's input row, hidden while recording.

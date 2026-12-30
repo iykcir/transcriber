@@ -72,6 +72,25 @@ import Testing
         }
     }
 
+    // MARK: Nothing heard yet
+
+    private let quietHint = "Nothing heard yet — play some audio. If it's playing, check System Settings › Privacy & Security › Screen & System Audio Recording."
+
+    @Test func systemAudioHintAfterThreeSilentSeconds() {
+        #expect(noAudioHint == quietHint)
+        #expect(recordingHint(source: .systemAudio, elapsed: 3, receivedAudio: false) == quietHint)
+        #expect(recordingHint(source: .systemAudio, elapsed: 120, receivedAudio: false) == quietHint)
+        #expect(recordingHint(source: .systemAudio, elapsed: 2.9, receivedAudio: false) == nil)
+        #expect(recordingHint(source: .systemAudio, elapsed: 10, receivedAudio: true) == nil)
+        #expect(recordingHint(source: .microphone, elapsed: 10, receivedAudio: false) == nil)
+        #expect(recordingHint(source: nil, elapsed: 10, receivedAudio: false) == nil)
+    }
+
+    @Test func panelShowsTheHint() {
+        #expect(recordingPanel(state: .recording, source: .systemAudio, elapsed: 4, hint: quietHint)
+                == RecordingPanel(label: "Capturing system audio…", timer: "0:04", hint: quietHint))
+    }
+
     @Test func recordButtonsOnlyInTheEmptyState() {
         #expect(showsRecordButtons(.empty))
         for s in [AppState.recording, .resolving, .loaded, .transcribing, .transcribed] {
@@ -125,89 +144,21 @@ private final class FakeAuthorizer: MicAuthorizing {
     }
 }
 
-// MARK: Watchdog
+// MARK: First sample
 
-/// A sleep that only returns once `fire()` is called (or throws when its task is cancelled).
-private final class ManualSleep: Sendable {
-    private let state = LockedBox<(fired: Bool, waiters: [CheckedContinuation<Void, Never>], requested: [Duration])>(
-        (false, [], []))
-
-    var requested: [Duration] { state.get.requested }
-
-    func sleep(_ d: Duration) async throws {
-        await withCheckedContinuation { c in
-            let resumeNow = state.mutate { s -> Bool in
-                s.requested.append(d)
-                if s.fired { return true }
-                s.waiters.append(c)
-                return false
-            }
-            if resumeNow { c.resume() }
-        }
-        try Task.checkCancellation()
+@Suite struct FirstSampleFlagTests {
+    @Test func startsUnsetAndStaysSetOnceSet() {
+        let flag = FirstSampleFlag()
+        #expect(!flag.isSet)
+        flag.set()
+        #expect(flag.isSet)
+        flag.set()
+        #expect(flag.isSet)
     }
 
-    func fire() {
-        let waiters = state.mutate { s -> [CheckedContinuation<Void, Never>] in
-            s.fired = true
-            defer { s.waiters = [] }
-            return s.waiters
-        }
-        for w in waiters { w.resume() }
-    }
-}
-
-private final class LockedBox<T>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: T
-    init(_ v: T) { value = v }
-    var get: T { lock.withLock { value } }
-    func mutate<R>(_ f: (inout T) -> R) -> R { lock.withLock { f(&value) } }
-}
-
-@Suite struct SampleWatchdogTests {
-    @Test func timesOutAfterThreeSecondsWithoutSamples() async {
-        let clock = ManualSleep()
-        let dog = SampleWatchdog(sleep: clock.sleep)
-        async let result = dog.waitForFirstSample()
-        while clock.requested.isEmpty { await Task.yield() }
-        #expect(clock.requested == [.seconds(3)])
-        clock.fire()
-        #expect(await result == false)
-    }
-
-    @Test func aSampleBeforeWaitingSucceedsAtOnce() async {
-        let clock = ManualSleep()
-        let dog = SampleWatchdog(sleep: clock.sleep)
-        dog.sampleArrived()
-        #expect(await dog.waitForFirstSample() == true)
-    }
-
-    @Test func aSampleWhileWaitingSucceeds() async {
-        let clock = ManualSleep()
-        let dog = SampleWatchdog(sleep: clock.sleep)
-        async let result = dog.waitForFirstSample()
-        while clock.requested.isEmpty { await Task.yield() }
-        dog.sampleArrived()
-        #expect(await result == true)
-        // A late timeout changes nothing.
-        clock.fire()
-        #expect(await dog.waitForFirstSample() == true)
-    }
-
-    @Test func aSampleAfterTheTimeoutDoesNotRevive() async {
-        let dog = SampleWatchdog(sleep: { _ in })
-        #expect(await dog.waitForFirstSample() == false)
-        dog.sampleArrived()
-        #expect(await dog.waitForFirstSample() == false)
-    }
-
-    @Test func cancelEndsTheWaitWithoutASample() async {
-        let clock = ManualSleep()
-        let dog = SampleWatchdog(sleep: clock.sleep)
-        async let result = dog.waitForFirstSample()
-        while clock.requested.isEmpty { await Task.yield() }
-        dog.cancel()
-        #expect(await result == false)
+    @Test func setFromAnotherThreadIsSeen() async {
+        let flag = FirstSampleFlag()
+        await Task.detached { flag.set() }.value
+        #expect(flag.isSet)
     }
 }

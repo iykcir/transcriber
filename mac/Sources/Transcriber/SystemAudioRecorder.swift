@@ -12,7 +12,13 @@ import TranscriberCore
 /// `CGRequestScreenCaptureAccess()`: macOS shows its prompt only while access was never decided,
 /// and a new grant applies only after relaunch, as the copy says ("then reopen the app").
 /// With Screen Recording allowed but System Audio Recording denied the stream starts and
-/// delivers no audio, so no sample within 3 s fails with the system-audio denied copy.
+/// delivers no audio; it also delivers none while nothing plays, so silence is not an error:
+/// recording (and the timer) start once the stream does, AppModel hints after 3 silent seconds
+/// (`receivedAudio`), and only a Stop with no sample at all shows the denied copy.
+///
+/// The file starts at the first audio buffer (the writer's session starts at its timestamp),
+/// so silence before anything played is not in it, and ScreenCaptureKit's gaps while nothing
+/// plays are not padded: the file can be shorter than the timer.
 /// A stream that stops by itself (the menu-bar Stop Sharing control, a display going away)
 /// or a writer failure is reported through `onInterrupted`; AppModel then calls `end()`,
 /// which keeps what was written, or throws the writer's error.
@@ -28,13 +34,13 @@ final class SystemAudioRecorder {
     private var startedAt: ContinuousClock.Instant?
     /// Set by stop and cancel, so a start still in progress gives up.
     private var stopped = false
-    private let watchdog = SampleWatchdog()
+    private let firstSample = FirstSampleFlag()
 
     init(fileURL: URL) {
         self.fileURL = fileURL
     }
 
-    /// Seconds since the first audio sample.
+    /// Seconds since the stream started capturing.
     var elapsed: TimeInterval {
         guard let startedAt else { return 0 }
         let d = ContinuousClock.now - startedAt
@@ -67,7 +73,7 @@ final class SystemAudioRecorder {
         config.height = 2
         config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
 
-        let sink = AudioSink(fileURL: fileURL, watchdog: watchdog) { [weak self] error in
+        let sink = AudioSink(fileURL: fileURL, firstSample: firstSample) { [weak self] error in
             Task { @MainActor in self?.streamFailed(error) }
         }
         let stream = SCStream(filter: SCContentFilter(display: display, excludingWindows: []),
@@ -88,12 +94,6 @@ final class SystemAudioRecorder {
             throw Self.mapped(error)
         }
         try checkNotStopped()
-        guard await watchdog.waitForFirstSample() else {
-            try checkNotStopped()
-            await teardown()
-            throw RecordingError.noSystemAudio
-        }
-        try checkNotStopped()
         startedAt = .now
     }
 
@@ -101,7 +101,6 @@ final class SystemAudioRecorder {
     /// written (see `failure` for a writer error).
     func stop() async -> URL? {
         stopped = true
-        watchdog.cancel()
         startedAt = nil
         let stream = self.stream, sink = self.sink
         self.stream = nil
@@ -124,7 +123,6 @@ final class SystemAudioRecorder {
     /// Stops the stream, cancels the writer and deletes the file.
     func cancel() async {
         stopped = true
-        watchdog.cancel()
         await teardown()
     }
 
@@ -143,7 +141,6 @@ final class SystemAudioRecorder {
     /// `cancel()` without waiting for the stream to stop (quitting ends it anyway).
     fileprivate func teardownNow() {
         stopped = true
-        watchdog.cancel()
         stream?.stopCapture(completionHandler: nil)
         sink?.cancel()
         stream = nil
@@ -172,6 +169,7 @@ final class SystemAudioRecorder {
 }
 
 extension SystemAudioRecorder: AudioRecording {
+    var receivedAudio: Bool { firstSample.isSet }
     func begin() async throws { try await start() }
 
     func end() async throws -> URL? {
@@ -191,7 +189,7 @@ extension SystemAudioRecorder: AudioRecording {
 private final class AudioSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let queue = DispatchQueue(label: "com.transcriber.system-audio")
     private let fileURL: URL
-    private let watchdog: SampleWatchdog
+    private let firstSample: FirstSampleFlag
     private let onError: @Sendable (Error) -> Void
 
     private var writer: AVAssetWriter?
@@ -200,16 +198,16 @@ private final class AudioSink: NSObject, SCStreamOutput, SCStreamDelegate, @unch
     private var writeError: Error?
     private var done = false
 
-    init(fileURL: URL, watchdog: SampleWatchdog, onError: @escaping @Sendable (Error) -> Void) {
+    init(fileURL: URL, firstSample: FirstSampleFlag, onError: @escaping @Sendable (Error) -> Void) {
         self.fileURL = fileURL
-        self.watchdog = watchdog
+        self.firstSample = firstSample
         self.onError = onError
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .audio, !done, writeError == nil,
               buffer.isValid, buffer.numSamples > 0, buffer.dataReadiness == .ready else { return }
-        watchdog.sampleArrived()
+        firstSample.set()
         if writer == nil { setUpWriter(for: buffer) }
         guard let writer, let input, writer.status == .writing else { return }
         guard input.isReadyForMoreMediaData else { return }

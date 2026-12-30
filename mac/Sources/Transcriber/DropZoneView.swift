@@ -106,7 +106,8 @@ private struct ChipButton<Glyph: View>: View {
     }
 }
 
-/// The recording state: a pulsing red dot and the m:ss timer, the label, Stop and Cancel.
+/// The recording state: a pulsing red dot and the m:ss timer, the label, a hint while system
+/// audio has heard nothing, Stop and Cancel.
 struct RecordingPanelView: View {
     let panel: RecordingPanel
     let stop: () -> Void
@@ -129,6 +130,12 @@ struct RecordingPanelView: View {
                     .accessibilityLabel("Recording time \(panel.timer)")
             }
             Text(panel.label).foregroundStyle(.secondary)
+            if let hint = panel.hint {
+                Text(hint)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
+            }
             HStack(spacing: 8) {
                 Button("Stop", action: stop).buttonStyle(.borderedProminent)
                 Button("Cancel", action: cancel)

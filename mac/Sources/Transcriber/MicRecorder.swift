@@ -87,6 +87,8 @@ extension MicRecorder: AVAudioRecorderDelegate {
 }
 
 extension MicRecorder: AudioRecording {
+    var receivedAudio: Bool { true }
+
     func begin() async throws {
         try await ensureMicAccess(authorizer)
         if cancelled { throw CancellationError() }

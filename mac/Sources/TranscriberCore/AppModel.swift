@@ -49,8 +49,12 @@ public final class AppModel {
     /// Read from the recorder's clock on each tick, so the timer can't drift.
     public internal(set) var recordingElapsed: TimeInterval = 0
 
+    /// `noAudioHint` while a system-audio recording has heard nothing for a few seconds.
+    public internal(set) var recordingHint: String?
+
     public var recordingPanel: RecordingPanel? {
-        TranscriberCore.recordingPanel(state: state, source: recordingSource, elapsed: recordingElapsed)
+        TranscriberCore.recordingPanel(state: state, source: recordingSource, elapsed: recordingElapsed,
+                                       hint: recordingHint)
     }
 
     /// Makes the recorder for a source, writing to the given file. Set by the app.
@@ -315,6 +319,7 @@ public final class AppModel {
         guard state == .recording else { return }
         recordingSource = nil
         recordingElapsed = 0
+        recordingHint = nil
         state = .empty
         refreshRecents()
     }

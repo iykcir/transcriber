@@ -119,6 +119,7 @@ private final class FakeRecorder: AudioRecording {
     var endGate: Gate?
     var endError: Error?
     var endReturnsNil = false
+    var receivedAudio = true
     private(set) var began = 0, ended = 0, discarded = 0, abandoned = 0
 
     init(source: RecordingSource, fileURL: URL) {
@@ -901,6 +902,46 @@ private func settle() async {
         #expect(rig.recorders.first?.source == .systemAudio)
         #expect(rig.model.recordingPanel?.label == "Capturing system audio…")
         await rig.model.cancelRecording()
+    }
+
+    @Test func systemAudioRecordsAndTimesBeforeAnySampleAndHintsAfterThreeSeconds() async throws {
+        let rig = Rig()
+        rig.configureRecorder = { $0.receivedAudio = false }
+        await rig.model.startRecording(.systemAudio)
+        let recorder = try #require(rig.recorders.first)
+        // Recording, with the timer running from the recorder's clock, before any sample.
+        #expect(rig.model.state == .recording)
+        recorder.elapsedValue = 2
+        await until("timer") { rig.model.recordingPanel?.timer == "0:02" }
+        #expect(rig.model.recordingPanel?.hint == nil)
+        // Three silent seconds: a hint, not an error, and it keeps recording.
+        recorder.elapsedValue = 3.2
+        await until("hint") { rig.model.recordingPanel?.hint == noAudioHint }
+        #expect(rig.model.state == .recording)
+        #expect(rig.model.errorMessage == nil)
+        #expect(recorder.ended == 0 && recorder.discarded == 0)
+        // Audio arrives: the hint goes away.
+        recorder.receivedAudio = true
+        await until("hint cleared") { rig.model.recordingPanel?.hint == nil }
+        await rig.model.stopRecording()
+        #expect(rig.model.state == .loaded)
+        #expect(rig.model.errorMessage == nil)
+    }
+
+    @Test func stoppingSystemAudioWithNoSamplesShowsTheDeniedCopyAndLoadsNothing() async throws {
+        let rig = Rig()
+        rig.configureRecorder = { $0.receivedAudio = false; $0.endReturnsNil = true }
+        await rig.model.startRecording(.systemAudio)
+        let recorder = try #require(rig.recorders.first)
+        recorder.elapsedValue = 5
+        await until("hint") { rig.model.recordingPanel?.hint != nil }
+        await rig.model.stopRecording()
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.media == nil)
+        #expect(rig.model.errorMessage
+                == "System audio access denied. Allow Transcriber in System Settings → Privacy & Security → Screen & System Audio Recording.")
+        #expect(!FileManager.default.fileExists(atPath: recorder.fileURL.path))
+        #expect(rig.model.recordingPanel == nil)
     }
 
     @Test func cancelDeletesTheFileAndReturnsToEmpty() async throws {

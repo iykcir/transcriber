@@ -16,6 +16,7 @@ extension AppModel {
         guard state == .recording else { return }
         recordingSource = source
         recordingElapsed = 0
+        recordingHint = nil
         recordingStopping = false
         activeRecorder = recorder
         recorder.onInterrupted = { [weak self, weak recorder] error in
@@ -71,8 +72,9 @@ extension AppModel {
     }
 
     /// Stops the recorder, finishes its file and loads it. With nothing recorded, an
-    /// interruption's error shows (a plain Stop just returns to empty); a failure to finish
-    /// the file always shows.
+    /// interruption's error shows, or for system audio that never heard a sample the denied
+    /// copy (otherwise a plain Stop just returns to empty); a failure to finish the file
+    /// always shows.
     private func finish(_ recorder: any AudioRecording, interruption: Error?) async {
         let source = recordingSource ?? .microphone
         recordingStopping = true
@@ -80,6 +82,7 @@ extension AppModel {
         let generation = mediaGeneration
         let result: Result<URL?, Error>
         do { result = .success(try await recorder.end()) } catch { result = .failure(error) }
+        let heardNothing = source == .systemAudio && !recorder.receivedAudio
         // The window closed (or the app quit) while the file was finishing: nothing loads it.
         guard generation == mediaGeneration, activeRecorder === recorder, state == .recording else {
             removeRecording(recorder.fileURL)
@@ -93,7 +96,9 @@ extension AppModel {
         case .success(nil):
             removeRecording(recorder.fileURL)
             await finishRecording(nil)
-            if let interruption { errorMessage = recordingErrorMessage(interruption, source: source) }
+            if let error = interruption ?? (heardNothing ? RecordingError.noSystemAudio : nil) {
+                errorMessage = recordingErrorMessage(error, source: source)
+            }
         case .failure(let error):
             removeRecording(recorder.fileURL)
             await finishRecording(nil)
@@ -139,6 +144,8 @@ extension AppModel {
         guard let recorder = activeRecorder, !recordingStopping else { return }
         let elapsed = recorder.elapsed
         if elapsed != recordingElapsed { recordingElapsed = elapsed }
+        let hint = TranscriberCore.recordingHint(source: recordingSource, elapsed: elapsed, receivedAudio: recorder.receivedAudio)
+        if hint != recordingHint { recordingHint = hint }
     }
 
     private func removeRecording(_ url: URL) {
