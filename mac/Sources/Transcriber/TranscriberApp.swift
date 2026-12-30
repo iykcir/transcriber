@@ -46,54 +46,7 @@ private struct MainWindow: View {
             .toolbar(removing: .title)
             .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             .containerBackground(for: .window) { WindowVibrancy() }
-            .background(FieldEditorInstaller(model: model))
             .task { shell.start(model) }
-    }
-}
-
-/// Gives this window's text fields (the link and Spelling hints fields) a field editor that
-/// loads a dropped file instead of inserting its path. Only this window: Settings and the
-/// panels keep the stock editor. The window's own delegate (SwiftUI's) stays in place, and
-/// every other delegate call is forwarded to it.
-private struct FieldEditorInstaller: NSViewRepresentable {
-    let model: AppModel
-
-    func makeCoordinator() -> FieldEditorDelegate { FieldEditorDelegate(model: model) }
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        DispatchQueue.main.async { [weak view] in
-            guard let window = view?.window, window.delegate !== context.coordinator else { return }
-            context.coordinator.original = window.delegate
-            window.delegate = context.coordinator // weak in AppKit; the coordinator lives with this view
-        }
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {}
-}
-
-@MainActor
-private final class FieldEditorDelegate: NSObject, NSWindowDelegate {
-    nonisolated(unsafe) weak var original: NSWindowDelegate?
-    private let editor: FileDropTextView
-
-    init(model: AppModel) {
-        editor = FileDropTextView(frame: .zero)
-        editor.isFieldEditor = true
-        editor.allowsUndo = true
-        super.init()
-        editor.onFileDrop = { url in Task { await model.load(.file(url)) } }
-    }
-
-    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? { editor }
-
-    override func responds(to selector: Selector!) -> Bool {
-        super.responds(to: selector) || (original?.responds(to: selector) ?? false)
-    }
-
-    override func forwardingTarget(for selector: Selector!) -> Any? {
-        original?.responds(to: selector) == true ? original : super.forwardingTarget(for: selector)
     }
 }
 

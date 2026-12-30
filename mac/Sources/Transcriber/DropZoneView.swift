@@ -28,10 +28,9 @@ struct DropZoneView: View {
 
             // Task 20: Record mic / System audio chips go here.
             HStack {
-                TextField("Paste a link…", text: $link)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(load)
-                    .accessibilityLabel("Audio or video link")
+                DropTextField(placeholder: "Paste a link…", text: $link,
+                              accessibilityLabel: "Audio or video link", onSubmit: load,
+                              onFileDrop: { url in Task { await model.load(.file(url)) } })
                 Button("Load", action: load).disabled(link.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .frame(maxWidth: 420)

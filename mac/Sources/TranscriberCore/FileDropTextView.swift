@@ -7,9 +7,21 @@ import AppKit
 ///
 /// Filtering the registered drag types can't do this: a file URL also matches the URL types,
 /// which have to stay for real link drags, so the decision is made on the pasteboard's contents.
+///
+/// This lives in TranscriberCore, not the app target, so the unit tests can reach it
+/// (the app is an executable target the test target doesn't import).
 public final class FileDropTextView: NSTextView {
     /// Called with the dropped file. The owner loads it (and shows the busy toast if it can't).
     public var onFileDrop: ((URL) -> Void)?
+
+    /// Sets the text from outside (a reopened recent, a translation) and forgets the typing
+    /// before it. `string =` registers no undo of its own and leaves the old typing undoable,
+    /// and replaying it against the new text throws or silently corrupts it.
+    public func replaceText(_ text: String) {
+        string = text
+        breakUndoCoalescing()
+        undoManager?.removeAllActions()
+    }
 
     private func droppedFile(_ info: NSDraggingInfo) -> URL? {
         let urls = info.draggingPasteboard.readObjects(
@@ -34,4 +46,45 @@ public final class FileDropTextView: NSTextView {
         onFileDrop?(url)
         return true
     }
+}
+
+/// A single-line field for the link and Spelling hints. SwiftUI's own TextField supplies its
+/// field editor through its cell, so neither the window delegate nor a subclass of the editor
+/// can intervene; this field's cell hands out a `FileDropTextView` instead.
+///
+/// One editor per field rather than one shared: each field's `onFileDrop` and editing state stay
+/// with it, and nothing needs reconfiguring when focus moves.
+public final class FileDropTextField: NSTextField {
+    public var onFileDrop: ((URL) -> Void)? {
+        didSet { (cell as? FileDropFieldCell)?.editor.onFileDrop = onFileDrop }
+    }
+    /// True when the field becomes first responder, false when editing ends.
+    public var onFocusChange: ((Bool) -> Void)?
+
+    public override class var cellClass: AnyClass? {
+        get { FileDropFieldCell.self }
+        set {}
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocusChange?(true) }
+        return ok
+    }
+
+    public override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        onFocusChange?(false)
+    }
+}
+
+final class FileDropFieldCell: NSTextFieldCell {
+    let editor: FileDropTextView = {
+        let view = FileDropTextView(frame: .zero)
+        view.isFieldEditor = true
+        view.allowsUndo = true
+        return view
+    }()
+
+    override func fieldEditor(for controlView: NSView) -> NSTextView? { editor }
 }

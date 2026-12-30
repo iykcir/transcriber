@@ -1054,6 +1054,25 @@ private func settle() async {
         #expect(rig.model.toast == nil)
     }
 
+    @Test func shortLinkExpandedWhileTranscribingToasts() async {
+        let rig = Rig()
+        let expand = Gate()
+        let run = Gate()
+        rig.resolver.expandHandler.set({ _ in await expand.wait(); return appleEpisodeLink })
+        rig.engine.transcribeHandler.set({ _, _ in await run.wait(); return "x" })
+        await rig.loadTalk()
+        let link = Task { await rig.model.loadLink("https://spotify.link/slow") }
+        await settle()
+        let transcribing = Task { await rig.model.transcribe() } // keeps the media generation
+        await until("transcribing") { rig.model.state == .transcribing }
+        await expand.open()
+        await link.value
+        #expect(rig.model.toast == "Cancel the current transcription first")
+        #expect(rig.resolver.resolved.get.isEmpty)
+        await run.open()
+        await transcribing.value
+    }
+
     @Test func spellingHintsAreSavedOnceTypingPauses() async throws {
         let rig = Rig()
         rig.model.promptSaveDelay = .milliseconds(100)

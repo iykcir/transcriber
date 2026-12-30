@@ -81,3 +81,37 @@ private final class FakeDrag: NSObject, NSDraggingInfo {
         #expect(tv.string.contains("/tmp/a.mp3"))
     }
 }
+
+@MainActor
+@Suite struct TranscriptReplacementUndoTests {
+    private func typedView() -> (NSWindow, FileDropTextView) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let tv = FileDropTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        tv.isEditable = true
+        tv.allowsUndo = true
+        window.contentView?.addSubview(tv)
+        _ = window.makeFirstResponder(tv)
+        tv.undoManager?.groupsByEvent = false
+        tv.undoManager?.beginUndoGrouping()
+        tv.insertText("typed edit of transcript A", replacementRange: NSRange(location: 0, length: 0))
+        tv.undoManager?.endUndoGrouping()
+        return (window, tv)
+    }
+
+    /// The premise: a plain `string =` leaves the old typing undoable.
+    @Test func plainAssignmentKeepsStaleUndo() {
+        let (_, tv) = typedView()
+        tv.string = "B"
+        #expect(tv.undoManager?.canUndo == true)
+    }
+
+    @Test func replacingTheTextDropsUndoHistory() {
+        let (_, tv) = typedView()
+        tv.replaceText("B")
+        #expect(tv.string == "B")
+        #expect(tv.undoManager?.canUndo == false)
+        tv.undoManager?.undo() // nothing to replay
+        #expect(tv.string == "B")
+    }
+}

@@ -58,7 +58,7 @@ private struct TranscriptEditor: NSViewRepresentable {
         guard let textView = scroll.documentView as? FileDropTextView else { return }
         textView.onFileDrop = onFileDrop
         // Only when it differs (a reopened recent, a translation): setting it moves the caret.
-        if textView.string != text { textView.string = text }
+        if textView.string != text { textView.replaceText(text) }
     }
 
     @MainActor
