@@ -123,4 +123,37 @@ private final class Box<T>: @unchecked Sendable {
         #expect(findExecutable("yt-dlp", path: "/usr/bin:/bin", extraDirs: [tmp.path])?.path == tool.path)
         #expect(findExecutable("yt-dlp", path: "/usr/bin:/bin", extraDirs: []) == nil)
     }
+
+    @Test(.timeLimit(.minutes(1))) func cancelKillsTheWholeProcessTree() async throws {
+        // A unique sleep duration is the marker: pgrep -f matches both grandchildren's argv.
+        let marker = "sleep 31.\(Int.random(in: 100_000...999_999))"
+        let secs = marker.dropFirst(6)
+        defer { _ = try? Process.run(URL(fileURLWithPath: "/usr/bin/pkill"), arguments: ["-9", "-f", marker]) }
+        let task = Task {
+            try await runProcess(URL(fileURLWithPath: "/bin/sh"),
+                ["-c", "sleep \(secs) & (trap '' TERM; sleep \(secs)) & wait"])
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!pgrep(marker).isEmpty)  // both grandchildren are running
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        var left = pgrep(marker)
+        for _ in 0..<50 where !left.isEmpty {
+            try await Task.sleep(for: .milliseconds(100))
+            left = pgrep(marker)
+        }
+        #expect(left.isEmpty)
+    }
+}
+
+func pgrep(_ pattern: String) -> String {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+    p.arguments = ["-f", pattern]
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    try? p.run()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
 }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct ProcessResult: Sendable {
@@ -113,18 +114,39 @@ private final class RunState: @unchecked Sendable {
     }
 
     func cancel() {
-        let pid: pid_t? = lock.withLock {
+        let targets: (pid: pid_t, descendants: [pid_t])? = lock.withLock {
             cancelled = true
             guard launched, !exited else { return nil }
+            let pid = process.processIdentifier
+            // Collect before signalling: children reparent to launchd once their parent dies.
+            let tree = descendantPIDs(of: pid)
+            for child in tree.reversed() { kill(child, SIGTERM) }  // deepest first
             process.terminate()
-            return process.processIdentifier
+            return (pid, tree)
         }
-        guard let pid else { return }
+        guard let targets else { return }
         DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [self] in
+            for child in targets.descendants where kill(child, 0) == 0 { kill(child, SIGKILL) }
             let stillRunning = lock.withLock { !exited }
-            if stillRunning { kill(pid, SIGKILL) }
+            if stillRunning { kill(targets.pid, SIGKILL) }
         }
     }
+}
+
+/// All descendants of `root`, parents before their children (breadth first).
+func descendantPIDs(of root: pid_t) -> [pid_t] {
+    var result: [pid_t] = []
+    var queue = [root]
+    while !queue.isEmpty {
+        let parent = queue.removeFirst()
+        var buf = [pid_t](repeating: 0, count: 1024)
+        _ = proc_listchildpids(parent, &buf, Int32(buf.count * MemoryLayout<pid_t>.size))
+        for child in buf where child > 0 && !result.contains(child) && child != root {
+            result.append(child)
+            queue.append(child)
+        }
+    }
+    return result
 }
 
 /// Runs an external tool with an argument array (never a shell). Cancelling the calling task sends

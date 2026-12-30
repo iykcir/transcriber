@@ -250,7 +250,11 @@ public actor TranscriptionEngine: TranscriptionServing {
         let template = tempDir.appendingPathComponent("\(rawPrefix).%(ext)s").path
         do {
             let result = try await runProcess(
-                ytdlpPath, ["-x", "--audio-format", "best", "-o", template, "--no-playlist", url.absoluteString],
+                ytdlpPath,
+                // yt-dlp finds no ffmpeg in a Finder-launched app's PATH, so download the best audio as-is
+                // and let the engine convert it with its own ffmpeg.
+                ["-f", "bestaudio/best", "--ffmpeg-location", tools.ffmpeg.path,
+                 "-o", template, "--no-playlist", "--", url.absoluteString],
                 collectStdout: false)
             if result.status != 0 { throw TranscribeError.urlLoadFailed }
         } catch is CancellationError {

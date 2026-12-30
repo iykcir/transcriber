@@ -19,9 +19,17 @@ private struct Rig {
     let helpers = makeDir("helpers")
     let models = makeDir("models")
     let temp = makeDir("temp")
+    let ytDir = makeDir("ytdlp")
     let wav: URL
 
-    init(whisperScript: String, withModel: Bool = true) throws {
+    init(whisperScript: String, withModel: Bool = true, ffmpegScript: String? = nil, ytdlpScript: String? = nil) throws {
+        func install(_ name: String, in dir: URL, _ body: String) throws {
+            let f = dir.appendingPathComponent(name)
+            try ("#!/bin/bash\n" + body).write(to: f, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: f.path)
+        }
+        if let ffmpegScript { try install("ffmpeg", in: helpers, ffmpegScript) }
+        if let ytdlpScript { try install("yt-dlp", in: ytDir, ytdlpScript) }
         let script = helpers.appendingPathComponent("whisper-cli")
         try ("#!/bin/bash\n" + whisperScript).write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
@@ -39,7 +47,8 @@ private struct Rig {
             models: ModelDownloader(modelsDir: models, download: download),
             ytdlp: YtDlpManager(binDir: makeDir("bin"),
                                 fetch: { _ in throw URLError(.notConnectedToInternet) },
-                                download: { _, _ in throw URLError(.notConnectedToInternet) }),
+                                download: { _, _ in throw URLError(.notConnectedToInternet) },
+                                now: { .now }, systemPath: ytDir.path, extraDirs: []),
             tempDir: temp)
     }
 
@@ -228,6 +237,73 @@ echo 'auto-detected language: en (p = 0.97)' >&2
         #expect(!FileManager.default.fileExists(atPath: rig.helpers.appendingPathComponent("whisper-cli.ran").path))
         // The model finished and is cached.
         #expect(FileManager.default.fileExists(atPath: rig.models.appendingPathComponent(WhisperModel.base.fileName).path))
+    }
+}
+
+private let ytURL = URL(string: "https://www.youtube.com/watch?v=dQw4w9WgXcQ")!
+
+extension TranscriptionEngineTests {
+    @Test func youTubeDownloadsBestAudioWithOurFfmpegThenConverts() async throws {
+        let log = makeDir("log")
+        let rig = try Rig(
+            whisperScript: fakeWhisper,
+            ffmpegScript: "echo \"$@\" > '\(log.path)/ffmpeg'\nfor last; do :; done\necho wav > \"$last\"\n",
+            ytdlpScript: """
+            echo "$@" > '\(log.path)/ytdlp'
+            while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
+            echo audio > "${out/\\%(ext)s/m4a}"
+            """)
+        var s = Settings(); s.model = .base
+        let text = try await rig.engine().transcribe(
+            TranscribeRequest(source: .remote(ytURL), start: 1, end: 3, settings: s), onEvent: { _ in })
+        #expect(text.contains("Second line here."))
+        let yt = try String(contentsOfFile: log.path + "/ytdlp", encoding: .utf8)
+        #expect(yt.contains("-f bestaudio/best"))
+        #expect(yt.contains("--ffmpeg-location \(rig.helpers.path)/ffmpeg"))
+        #expect(yt.contains("--no-playlist -- \(ytURL.absoluteString)"))
+        #expect(!yt.contains("-x"))
+        let ff = try String(contentsOfFile: log.path + "/ffmpeg", encoding: .utf8)
+        #expect(ff.contains("-raw.m4a"))  // converts the downloaded file, applying the trim
+        #expect(ff.contains("-ss 1.0 -t 2.0"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: rig.temp.path).isEmpty)
+    }
+
+    @Test func youTubeWithoutDownloaderIsUnavailable() async throws {
+        let rig = try Rig(whisperScript: fakeWhisper)
+        var s = Settings(); s.model = .base
+        do {
+            _ = try await rig.engine().transcribe(
+                TranscribeRequest(source: .remote(ytURL), start: nil, end: nil, settings: s), onEvent: { _ in })
+            Issue.record("expected a throw")
+        } catch let e as TranscribeError {
+            #expect(e == .youTubeUnavailable)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cancelDuringYouTubeDownloadLeavesNothingBehind() async throws {
+        let marker = "31.\(Int.random(in: 100_000...999_999))"
+        defer { _ = try? Process.run(URL(fileURLWithPath: "/usr/bin/pkill"), arguments: ["-9", "-f", "sleep \(marker)"]) }
+        let rig = try Rig(
+            whisperScript: fakeWhisper,
+            ytdlpScript: """
+            while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
+            echo part > "${out/\\%(ext)s/m4a.part}"
+            sleep \(marker) &
+            wait
+            """)
+        var s = Settings(); s.model = .base
+        let engine = rig.engine()
+        let task = Task {
+            try await engine.transcribe(
+                TranscribeRequest(source: .remote(ytURL), start: nil, end: nil, settings: s), onEvent: { _ in })
+        }
+        for _ in 0..<50 where pgrep("sleep \(marker)").isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(!pgrep("sleep \(marker)").isEmpty)
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: rig.temp.path).isEmpty)
+        for _ in 0..<50 where !pgrep("sleep \(marker)").isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(pgrep("sleep \(marker)").isEmpty)
     }
 }
 
