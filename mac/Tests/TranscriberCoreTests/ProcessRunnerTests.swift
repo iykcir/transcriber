@@ -61,19 +61,36 @@ private final class Box<T>: @unchecked Sendable {
 
     @Test(.timeLimit(.minutes(1))) func slowCallbackLosesNothingAndStopsAtReturn() async throws {
         let total = Box(0)
-        let returned = Box(false)
-        let lateCalls = Box(0)
-        let r = try await runProcess(URL(fileURLWithPath: "/bin/sh"), ["-c", "head -c 300000 /dev/zero"],
+        let inFlight = Box(false)
+        let r = try await runProcess(URL(fileURLWithPath: "/bin/sh"), ["-c", "head -c 150000 /dev/zero"],
             onStdout: { d in
-                if returned.withValue({ $0 }) { lateCalls.withValue { $0 += 1 } }
-                Thread.sleep(forTimeInterval: 0.5)
+                inFlight.withValue { $0 = true }
+                Thread.sleep(forTimeInterval: 2.5)
                 total.withValue { $0 += d.count }
+                inFlight.withValue { $0 = false }
             })
-        returned.withValue { $0 = true }
-        try await Task.sleep(for: .seconds(1))
-        #expect(r.stdout.count == 300_000)
-        #expect(total.withValue { $0 } == 300_000)
-        #expect(lateCalls.withValue { $0 } == 0)
+        // Checked immediately: nothing may still be running or undelivered at return.
+        #expect(!inFlight.withValue { $0 })
+        #expect(total.withValue { $0 } == 150_000)
+        #expect(r.stdout.count == 150_000)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cancelIsBoundedWithTermIgnoringWritingGrandchild() async throws {
+        let marker = "transcriber-test-\(UUID().uuidString)"
+        let script = "(trap '' TERM; while :; do echo x; sleep 0.1; done) & echo $! ; wait # \(marker)"
+        let task = Task {
+            try await runProcess(URL(fileURLWithPath: "/bin/sh"), ["-c", script])
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let start = Date()
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(Date().timeIntervalSince(start) < 6)
+        // Clean up the surviving grandchild.
+        let pkill = Process()
+        pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        pkill.arguments = ["-9", "-f", marker]
+        try? pkill.run(); pkill.waitUntilExit()
     }
 
     @Test func launchFailuresDoNotLeakDescriptors() async {

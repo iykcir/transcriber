@@ -92,8 +92,8 @@ private final class RunState: @unchecked Sendable {
                 break
             }
             if r == 0 {
-                let since = max(lastData, exitTime)
-                if Date().timeIntervalSince(since) >= 2 { break }
+                // After exit, a silent pipe for 2 s means a grandchild holds it open.
+                if Date().timeIntervalSince(max(lastData, exitTime)) >= 2 { break }
                 continue
             }
             let n = buf.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
@@ -102,6 +102,8 @@ private final class RunState: @unchecked Sendable {
                 break
             }
             if n == 0 { break }
+            // A cancelled run must end soon after the direct child exits, even if a grandchild keeps writing.
+            if wasCancelled, Date().timeIntervalSince(exitTime) >= 2 { break }
             lastData = Date()
             let data = Data(buf[0..<n])
             if collect { append(data, toStdout: isStdout) }
