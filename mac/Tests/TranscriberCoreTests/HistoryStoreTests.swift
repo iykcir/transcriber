@@ -14,7 +14,7 @@ private func makeStore(_ file: URL = tmpFile(), limit: Int = 25) -> HistoryStore
 }
 
 @discardableResult private func add(_ store: HistoryStore, _ n: Int) -> String {
-    store.add(name: "Talk \(n).mp3", fileName: "Talk \(n)", source: "/x/\(n).mp3", text: "text \(n)")
+    store.add(name: "Talk \(n).mp3", fileName: "Talk \(n)", source: "/x/\(n).mp3", text: "text \(n)")!
 }
 
 private let ov = Summary(kind: .overview, overview: "O.", topics: [], createdAt: 1)
@@ -133,6 +133,28 @@ private func rawEntries(_ file: URL) throws -> [[String: Any]] {
 
     @Test func updateSummaryOnMissingIdReturnsFalse() {
         #expect(!makeStore().updateSummary("nope", kind: .overview, summary: ov))
+    }
+
+    @Test func failedWriteReportsFailureAndLeavesNoTmpFile() throws {
+        // The target's parent is a regular file, so nothing can be written.
+        let blocker = tmpFile().deletingLastPathComponent().appendingPathComponent("blocker")
+        try "x".write(to: blocker, atomically: true, encoding: .utf8)
+        let file = blocker.appendingPathComponent("history.json")
+        let store = makeStore(file)
+        #expect(store.add(name: "n", fileName: "n", source: "s", text: "t") == nil)
+        #expect(!store.update("x", text: "y"))
+        #expect(!store.remove("x"))
+        #expect(!FileManager.default.fileExists(atPath: file.path + ".tmp"))
+
+        // Existing entry: update/updateSummary fail when the rename can't happen.
+        let good = tmpFile()
+        let s2 = makeStore(good)
+        let id = try #require(s2.add(name: "n", fileName: "n", source: "s", text: "t"))
+        try FileManager.default.removeItem(at: good)
+        try FileManager.default.createDirectory(at: good, withIntermediateDirectories: false)
+        try "x".write(to: good.appendingPathComponent("keep"), atomically: true, encoding: .utf8)
+        #expect(!s2.update(id, text: "z"))
+        #expect(!FileManager.default.fileExists(atPath: good.path + ".tmp"))
     }
 
     @Test func readsElectronHistoryFile() throws {

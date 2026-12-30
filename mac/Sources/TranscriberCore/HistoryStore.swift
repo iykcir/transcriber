@@ -116,16 +116,16 @@ public final class HistoryStore: @unchecked Sendable {
         locked { read().first { $0["id"] as? String == id }.flatMap(Self.decode) }
     }
 
+    /// Returns nil when the entry could not be saved.
     @discardableResult
-    public func add(name: String, fileName: String, source: String, text: String) -> String {
+    public func add(name: String, fileName: String, source: String, text: String) -> String? {
         locked {
             let id = UUID().uuidString.lowercased()
             let raw: Raw = [
                 "id": id, "name": name, "fileName": fileName, "source": source,
                 "createdAt": now(), "text": text,
             ]
-            write(Array(([raw] + read()).prefix(limit)))
-            return id
+            return write(Array(([raw] + read()).prefix(limit))) ? id : nil
         }
     }
 
@@ -136,8 +136,7 @@ public final class HistoryStore: @unchecked Sendable {
             var entries = read()
             guard let i = entries.firstIndex(where: { $0["id"] as? String == id }) else { return false }
             entries[i]["text"] = text
-            write(entries)
-            return true
+            return write(entries)
         }
     }
 
@@ -158,16 +157,17 @@ public final class HistoryStore: @unchecked Sendable {
             } else {
                 return false
             }
-            write(entries)
-            return true
+            return write(entries)
         }
     }
 
-    public func remove(_ id: String) {
+    @discardableResult
+    public func remove(_ id: String) -> Bool {
         locked { write(read().filter { $0["id"] as? String != id }) }
     }
 
-    public func clear() {
+    @discardableResult
+    public func clear() -> Bool {
         locked { write([]) }
     }
 
@@ -187,20 +187,23 @@ public final class HistoryStore: @unchecked Sendable {
         return array.compactMap { $0 as? Raw }
     }
 
-    private func write(_ entries: [Raw]) {
+    /// Returns false when nothing was persisted.
+    private func write(_ entries: [Raw]) -> Bool {
+        let tmp = URL(fileURLWithPath: fileURL.path + ".tmp")
         do {
             try FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let data = try JSONSerialization.data(
                 withJSONObject: entries, options: [.withoutEscapingSlashes])
             // Write-then-rename so a crash mid-write can't leave a truncated file.
-            let tmp = URL(fileURLWithPath: fileURL.path + ".tmp")
             try data.write(to: tmp)
             if rename(tmp.path, fileURL.path) != 0 {
                 throw CocoaError(.fileWriteUnknown)
             }
+            return true
         } catch {
-            // Mirrors the Electron store's best effort; nothing useful to do here.
+            try? FileManager.default.removeItem(at: tmp)
+            return false
         }
     }
 
