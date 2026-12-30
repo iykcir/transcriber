@@ -50,9 +50,6 @@ nonisolated(unsafe) private let spotifyInBody = /https:\/\/open\.spotify\.com\/(
 /// An HTTP answer that wasn't a success: the server replied, as opposed to the request failing.
 private struct HTTPFailure: Error { let code: PodcastError }
 
-/// A redirect answer, surfaced only when a caller asks to count hops itself.
-private struct HTTPRedirect: Error { let location: String }
-
 /// The Content-Length a response declares, or 0.
 private func declaredLength(_ response: HTTPURLResponse) -> Int {
     Int(response.value(forHTTPHeaderField: "Content-Length") ?? "") ?? 0
@@ -75,7 +72,30 @@ public struct PodcastResolver: PodcastResolving {
 
     private let fetch: Fetch
     private let fetchCapped: FetchCapped
+    private let fetchLimited: FetchLimited
     private let regions: [String]
+
+    /// Fetches a request following at most `maxRedirects` redirects. Past that the
+    /// redirect answer itself (a 3xx) comes back instead of being followed.
+    typealias FetchLimited = @Sendable (URLRequest, Int) async throws -> (Data, URLResponse)
+
+    /// Counts redirects for one task and refuses those past the limit.
+    private final class RedirectLimiter: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private var hops = 0
+        private let limit: Int
+        init(limit: Int) { self.limit = limit }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            let allowed = lock.withLock { hops += 1; return hops <= limit }
+            completionHandler(allowed ? request : nil)
+        }
+    }
+
+    static func redirectLimitedFetch(session: URLSession = .shared) -> FetchLimited {
+        { request, limit in try await session.data(for: request, delegate: RedirectLimiter(limit: limit)) }
+    }
 
     static let defaultFetchCapped: FetchCapped = { request, cap in
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
@@ -87,12 +107,13 @@ public struct PodcastResolver: PodcastResolving {
     }
 
     public init(fetch: @escaping Fetch = defaultFetch, regions: [String]) {
-        self.init(fetch: fetch, fetchCapped: Self.defaultFetchCapped, regions: regions)
+        self.init(fetch: fetch, fetchCapped: Self.defaultFetchCapped, fetchLimited: Self.redirectLimitedFetch(), regions: regions)
     }
 
-    init(fetch: @escaping Fetch, fetchCapped: @escaping FetchCapped, regions: [String]) {
+    init(fetch: @escaping Fetch, fetchCapped: @escaping FetchCapped, fetchLimited: @escaping FetchLimited, regions: [String]) {
         self.fetch = fetch
         self.fetchCapped = fetchCapped
+        self.fetchLimited = fetchLimited
         var seen = Set<String>()
         let list = regions.map { $0.lowercased() }.filter { !$0.isEmpty && seen.insert($0).inserted }
         self.regions = list.isEmpty ? ["us"] : list
@@ -103,14 +124,20 @@ public struct PodcastResolver: PodcastResolving {
     /// GET `urlString`. Network failures, timeouts and 5xx become `.network`;
     /// other non-2xx answers (the page doesn't exist) become `missing`.
     private func get(_ urlString: String, missing: PodcastError = .network, capped: Bool = false,
-                     followRedirects: Bool = true) async throws -> (Data, HTTPURLResponse) {
+                     limitRedirects: Bool = false) async throws -> (Data, HTTPURLResponse) {
         guard let url = URL(string: urlString), ["http", "https"].contains(url.scheme?.lowercased()) else {
             throw PodcastError.network
         }
         let request = URLRequest(url: url, timeoutInterval: requestTimeout)
         let data: Data, response: URLResponse
         do {
-            (data, response) = capped ? try await fetchCapped(request, maxFeedBytes) : try await fetch(request)
+            if capped {
+                (data, response) = try await fetchCapped(request, maxFeedBytes)
+            } else if limitRedirects {
+                (data, response) = try await fetchLimited(request, maxRedirects)
+            } else {
+                (data, response) = try await fetch(request)
+            }
         } catch {
             if error is CancellationError || (error as? URLError)?.code == .cancelled || Task.isCancelled {
                 throw CancellationError()
@@ -118,11 +145,6 @@ public struct PodcastResolver: PodcastResolving {
             throw PodcastError.network
         }
         guard let http = response as? HTTPURLResponse else { throw PodcastError.network }
-        if !followRedirects, (300..<400).contains(http.statusCode),
-           let location = http.value(forHTTPHeaderField: "Location"),
-           let next = URL(string: location, relativeTo: url)?.absoluteString {
-            throw HTTPRedirect(location: next)
-        }
         guard (200..<300).contains(http.statusCode) else {
             throw HTTPFailure(code: http.statusCode >= 500 || http.statusCode == 429 ? .network : missing)
         }
@@ -277,23 +299,10 @@ public struct PodcastResolver: PodcastResolving {
     // MARK: short links
 
     /// Follows a spotify.link short link to the open.spotify.com URL it stands
-    /// for (without query). Redirects the transport leaves to us are followed
-    /// for at most `maxRedirects` hops.
+    /// for (without query), through at most `maxRedirects` redirects: a sixth
+    /// comes back as a 3xx answer, which is an unreadable link.
     private func expandSpotifyShortLink(_ link: String) async throws -> String {
-        var current = link
-        var hops = 0
-        var data = Data()
-        var response: HTTPURLResponse
-        while true {
-            do {
-                (data, response) = try await get(current, missing: .spotifyUnreadable, followRedirects: false)
-                break
-            } catch let e as HTTPRedirect {
-                hops += 1
-                guard hops <= maxRedirects else { throw PodcastError.spotifyUnreadable }
-                current = e.location
-            }
-        }
+        let (data, response) = try await get(link, missing: .spotifyUnreadable, limitRedirects: true)
         func isSpotify(_ u: String) -> Bool {
             switch podcastLinkKind(u) { case .spotify, .spotifyShow: true; default: false }
         }

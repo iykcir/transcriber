@@ -242,9 +242,6 @@ private final class FakeNetwork: @unchecked Sendable {
     init(_ routes: [(@Sendable (String) -> Bool, Reply)]) {
         self.routes = routes.map { match, reply in (match, { _ in reply }) }
     }
-    init(dynamic routes: [(@Sendable (String) -> Bool, @Sendable (String) -> Reply)]) {
-        self.routes = routes.map { ($0, $1) }
-    }
 
     var calls: [String] { lock.withLock { recorded } }
     var caps: [Int] { lock.withLock { capsSeen } }
@@ -275,7 +272,8 @@ private final class FakeNetwork: @unchecked Sendable {
     }
 
     func resolver(regions: [String] = ["us"], fetchCapped override: PodcastResolver.FetchCapped? = nil) -> PodcastResolver {
-        PodcastResolver(fetch: fetch, fetchCapped: override ?? fetchCapped, regions: regions)
+        PodcastResolver(fetch: fetch, fetchCapped: override ?? fetchCapped,
+                        fetchLimited: { [self] request, _ in try serve(request) }, regions: regions)
     }
 }
 
@@ -618,33 +616,29 @@ private func expectThrows(_ expected: PodcastError, _ body: () async throws -> s
         }
     }
 
-    private static func redirect(to location: String) -> Reply {
-        Reply("", status: 302, headers: ["Location": location])
+    // The real redirect counting, driven through a URLProtocol stub instead of the network.
+
+    private static func stubbedResolver() -> PodcastResolver {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RedirectStub.self]
+        let session = URLSession(configuration: config)
+        return PodcastResolver(fetch: { _ in fatalError("unused") }, fetchCapped: { _, _ in fatalError("unused") },
+                               fetchLimited: PodcastResolver.redirectLimitedFetch(session: session), regions: ["us"])
     }
 
     @Test func shortLinksAreFollowedForAtMostFiveHops() async throws {
-        // Five redirects then the answer works; a sixth redirect gives up.
-        func chain(_ hops: Int) -> FakeNetwork {
-            FakeNetwork(dynamic: [
-                (has("spotify.link/hop"), { @Sendable url in
-                    let n = Int(url.split(separator: "p").last!)!
-                    return n < hops ? Self.redirect(to: "https://spotify.link/hop\(n + 1)")
-                        : Reply("", finalURL: "\(spotifyLink)?si=x")
-                }),
-            ])
-        }
-        let ok = chain(5)
-        #expect(try await ok.resolver().expandShortLink("https://spotify.link/hop0") == spotifyLink)
-        #expect(ok.calls.count == 6)
-        let tooLong = chain(6)
-        await expectThrows(.spotifyUnreadable) { try await tooLong.resolver().expandShortLink("https://spotify.link/hop0") }
-        #expect(tooLong.calls.count == 6)
+        // chain5-0 -> ... -> chain5-5 is five redirects, then the answer.
+        let r = try await Self.stubbedResolver().expandShortLink("https://spotify.link/chain5-0")
+        #expect(r == "https://open.spotify.com/episode/4ZDqaBObIEQr68g4oXT15u")
+        #expect(RedirectStub.requests(to: "chain5") == 6)
+        // Six redirects is one too many.
+        await expectThrows(.spotifyUnreadable) { try await Self.stubbedResolver().expandShortLink("https://spotify.link/chain6-0") }
+        #expect(RedirectStub.requests(to: "chain6") == 6)
     }
 
     @Test func aRedirectLoopGivesUpAtTheHopLimit() async {
-        let loop = FakeNetwork([(has("spotify.link/"), Self.redirect(to: "https://spotify.link/again"))])
-        await expectThrows(.spotifyUnreadable) { try await loop.resolver().expandShortLink("https://spotify.link/AbC") }
-        #expect(loop.calls.count == 6)
+        await expectThrows(.spotifyUnreadable) { try await Self.stubbedResolver().expandShortLink("https://spotify.link/loop") }
+        #expect(RedirectStub.requests(to: "loop") == 6)
     }
 
     @Test func cancellationIsNotReportedAsANetworkProblem() async {
@@ -673,4 +667,41 @@ private final class Counter: @unchecked Sendable {
     private var n = 0
     func increment() { lock.withLock { n += 1 } }
     var value: Int { lock.withLock { n } }
+}
+
+/// Answers every request itself, whatever the host. `/chainN-K` redirects to `/chainN-(K+1)`
+/// until K reaches N, where it answers 200 with a body naming the episode; `/loop`
+/// redirects to itself forever. Requests are counted per chain name.
+private final class RedirectStub: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) private static var seen: [String] = []
+    private static let lock = NSLock()
+    static func requests(to chain: String) -> Int { lock.withLock { seen.filter { $0 == chain }.count } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        let parts = url.lastPathComponent.split(separator: "-")
+        let chain = String(parts[0])
+        Self.lock.withLock { Self.seen.append(chain) }
+        let length = chain.hasPrefix("chain") ? Int(chain.dropFirst(5))! : Int.max
+        let hop = parts.count > 1 ? Int(parts[1])! : 0
+        let next: String? = chain == "loop" ? "https://spotify.link/loop" : hop < length ? "https://spotify.link/\(chain)-\(hop + 1)" : nil
+        guard let next else {
+            // The end of the chain: a page whose body names the episode.
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("https://open.spotify.com/episode/4ZDqaBObIEQr68g4oXT15u".utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil, headerFields: ["Location": next])!
+        client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: next)!), redirectResponse: response)
+        // If the client refuses the redirect, this 3xx is the answer it gets; if it
+        // follows, this protocol instance has been stopped and these are ignored.
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
 }
