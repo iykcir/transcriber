@@ -1016,18 +1016,26 @@ private func settle() async {
         #expect(Rig().model.toastDuration == .milliseconds(2500))
     }
 
-    @Test func loadingWhileTranscribingToasts() async {
+    @Test func busyActionsWhileTranscribingToast() async {
         let rig = Rig()
         let gate = Gate()
         rig.engine.transcribeHandler.set({ _, _ in await gate.wait(); return "x" })
         let url = await rig.loadTalk()
         let run = Task { await rig.model.transcribe() }
         await until("transcribing") { rig.model.state == .transcribing }
+        let message = "Cancel the current transcription first"
+        #expect(rig.model.toast == nil)
         await rig.model.load(.file(url))
-        #expect(rig.model.toast == "Cancel the current transcription first")
-        rig.model.toastDuration = .milliseconds(1)
+        #expect(rig.model.toast == message)
+        rig.model.dismissToastForTesting()
         await rig.model.loadLink("https://example.com/a.mp3")
-        #expect(rig.model.toast == "Cancel the current transcription first")
+        #expect(rig.model.toast == message)
+        rig.model.dismissToastForTesting()
+        rig.model.close()
+        #expect(rig.model.toast == message)
+        rig.model.dismissToastForTesting()
+        rig.model.openRecent("nope")
+        #expect(rig.model.toast == message)
         await gate.open()
         await run.value
     }

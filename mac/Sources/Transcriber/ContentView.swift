@@ -45,13 +45,12 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // The model refuses (with a toast) while recording or transcribing.
         .dropDestination(for: URL.self, action: { urls, _ in
-            guard let url = urls.first(where: \.isFileURL) else { return false }
+            guard let url = droppedFileURL(from: urls) else { return false }
             Task { await model.load(.file(url)) }
             return true
         }, isTargeted: { dropTargeted = $0 })
         .overlay(alignment: .bottom) { ToastView(message: model.toast) }
         .animation(.easeOut(duration: 0.2), value: model.toast)
-        .onAppear { TextDropFilter.install() }
     }
 
     @ViewBuilder private var banner: some View {

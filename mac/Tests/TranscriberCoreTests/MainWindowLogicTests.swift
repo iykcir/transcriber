@@ -50,6 +50,14 @@ import Testing
         #expect(transcriptStats("one two", duration: 600, start: 300, end: 100) == "2 words")
     }
 
+    @Test func droppedFileURLIgnoresLinks() {
+        let file = URL(fileURLWithPath: "/tmp/a.mp3")
+        let link = URL(string: "https://example.com/a.mp3")!
+        #expect(droppedFileURL(from: [link, file]) == file)
+        #expect(droppedFileURL(from: [link]) == nil)
+        #expect(droppedFileURL(from: []) == nil)
+    }
+
     @Test func savedLabelsMatchElectron() {
         #expect(ExportFormat.allCases.map(\.savedLabel) == ["TXT", "Markdown", "DOCX", "SRT", "PDF"])
     }

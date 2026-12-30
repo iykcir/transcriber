@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import TranscriberCore
 
@@ -8,9 +9,8 @@ struct TranscriptView: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            TextEditor(text: Binding(get: { model.transcript }, set: { model.editTranscript($0) }))
-                .font(.body)
-                .scrollContentBackground(.hidden)
+            TranscriptEditor(text: Binding(get: { model.transcript }, set: { model.editTranscript($0) }),
+                             onFileDrop: { url in Task { await model.load(.file(url)) } })
                 .padding(8)
                 .background(.background.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
                 .accessibilityLabel("Transcript")
@@ -21,5 +21,53 @@ struct TranscriptView: View {
         }
         .frame(maxWidth: readingWidth)
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// The editable transcript: a text view that loads a dropped file instead of inserting its path.
+private struct TranscriptEditor: NSViewRepresentable {
+    @Binding var text: String
+    let onFileDrop: (URL) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let textView = FileDropTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        textView.delegate = context.coordinator
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.font = .preferredFont(forTextStyle: .body)
+        textView.drawsBackground = false
+        textView.isContinuousSpellCheckingEnabled = true
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
+        textView.setAccessibilityLabel("Transcript")
+        textView.string = text
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.documentView = textView
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = scroll.documentView as? FileDropTextView else { return }
+        textView.onFileDrop = onFileDrop
+        // Only when it differs (a reopened recent, a translation): setting it moves the caret.
+        if textView.string != text { textView.string = text }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: TranscriptEditor
+        init(_ parent: TranscriptEditor) { self.parent = parent }
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            parent.text = textView.string
+        }
     }
 }

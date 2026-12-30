@@ -14,7 +14,7 @@ WORK=$(mktemp -d)
 DATA=$WORK/data; mkdir -p "$DATA"
 OUT=${1:-$WORK/window.png}
 PID=""
-cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null; [ "$OUT" = "$WORK/window.png" ] || rm -rf "$WORK"; }
+cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null; rm -rf "$WORK"; } # a caller-given out.png lives outside $WORK and stays
 trap cleanup EXIT
 
 cat > "$WORK/win.swift" <<'SWIFT'
@@ -74,6 +74,7 @@ if [ $FRAME = 1 ]; then
   quit_gracefully
   launch
   AFTER=$(echo "$FOUND" | cut -d' ' -f2-)
+  case "$BEFORE" in *" 160 140") ;; *) echo "FAIL: the window was not moved to 160,140 (got: $BEFORE), so the check proves nothing"; exit 1;; esac
   echo "frame before quit: $BEFORE; after relaunch: $AFTER"
   [ "$BEFORE" = "$AFTER" ] || { echo "FAIL: window frame was not restored"; exit 1; }
   echo "OK: frame restored"

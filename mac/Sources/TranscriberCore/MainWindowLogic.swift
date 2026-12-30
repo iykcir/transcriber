@@ -48,3 +48,8 @@ public func transcriptStats(_ text: String, duration: Double?, start: Double? = 
 
 /// The spelling-hints explanation, shown while the field has focus and text (src/index.html:1230).
 public let spellingHintsHelp = "Optional: names or terms to spell exactly, separated by commas — e.g. Okonkwo, Kubernetes, MBS"
+
+/// The file a drop carries: the first file URL. Links (http, https) are not files.
+public func droppedFileURL(from urls: [URL]) -> URL? {
+    urls.first(where: \.isFileURL)
+}

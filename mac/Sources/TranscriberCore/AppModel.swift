@@ -199,7 +199,8 @@ public final class AppModel {
                 return
             }
             // Another link pasted meanwhile wins, even one that changed nothing (a show link).
-            guard request == linkRequest, generation == mediaGeneration, canLoadMedia(state) else { return }
+            guard request == linkRequest, generation == mediaGeneration else { return }
+            guard canLoadMedia(state) else { return toastBusy() }
             kind = podcastLinkKind(link)
             if kind == nil || kind == .spotifyShort {
                 errorMessage = PodcastError.spotifyUnreadable.errorDescription
@@ -478,6 +479,11 @@ public final class AppModel {
             guard !Task.isCancelled else { return }
             self?.toast = nil
         }
+    }
+
+    func dismissToastForTesting() {
+        toastTask?.cancel()
+        toast = nil
     }
 
     /// New media can't replace the input mid-recording or mid-transcription (guardLoadMedia).

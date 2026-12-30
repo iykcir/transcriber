@@ -19,6 +19,8 @@ struct DropZoneView: View {
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
+            // Not hit-testable, so a click on the icon or text reaches the zone's tap handler.
+            .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Drop audio or video, or click to browse")
             .accessibilityAddTraits(.isButton)
