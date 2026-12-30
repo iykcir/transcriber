@@ -29,6 +29,14 @@ private func date(_ y: Int, _ m: Int, _ d: Int, hour: Int = 12) -> Date {
         #expect(srt == "1\n01:02:03,007 --> 10:59:59,999\nx\n")
     }
 
+    /// A hand-edited transcript can hold any digits: an hour too big for Int, or for Double
+    /// (infinite), is clamped to SRT's largest time instead of trapping.
+    @Test func absurdTimestampsAreClampedNotACrash() {
+        let huge = String(repeating: "9", count: 400) // parses to +infinity
+        let srt = exportSRT("[\(huge):00:00.000 --> 99999999999999999999:00:00.000] x\n[100:00:00.000 --> 100:00:01.000] y")
+        #expect(srt == "1\n99:59:59,999 --> 99:59:59,999\nx\n\n2\n99:59:59,999 --> 99:59:59,999\ny\n")
+    }
+
     @Test func markdownPutsSummaryBeforeDividerAndTranscript() {
         let md = exportMarkdown("Body text.", title: "Ep", date: date(2026, 10, 28), timeZone: testZone, summary: overviewSummary)
         let iSummary = md.range(of: "## Summary")!.lowerBound

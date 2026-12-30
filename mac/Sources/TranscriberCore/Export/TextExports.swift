@@ -64,8 +64,14 @@ public func exportSRT(_ transcript: String) -> String {
     }.joined(separator: "\n\n") + "\n"
 }
 
+/// SRT's largest time, 99:59:59,999.
+private let maxSRTSeconds = 359_999.999
+
+/// A time clamped to 0…99:59:59,999 (NaN as 0): a hand-edited timestamp can be too big for
+/// `Int(_:)`, or infinite, and that traps.
 private func srtTime(_ seconds: Double) -> String {
-    let total = Int((seconds * 1000).rounded())
+    let clamped = seconds.isNaN ? 0 : min(max(seconds, 0), maxSRTSeconds)
+    let total = Int((clamped * 1000).rounded())
     let (h, m, s, ms) = (total / 3_600_000, total / 60_000 % 60, total / 1000 % 60, total % 1000)
     return String(format: "%02d:%02d:%02d,%03d", h, m, s, ms)
 }
