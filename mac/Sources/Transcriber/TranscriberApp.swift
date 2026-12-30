@@ -7,6 +7,11 @@ struct TranscriberApp: App {
     @State private var model = makeModel()
     @State private var shell = AppShell()
 
+    init() {
+        // Read by AppKit at launch: never restore window state (a window closed before quitting would otherwise stay closed, and the app starts invisible).
+        UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true])
+    }
+
     var body: some Scene {
         Window("Transcriber", id: "main") {
             MainWindow(model: model, shell: shell)
@@ -62,7 +67,10 @@ final class AppShell {
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { _ in
-            MainActor.assumeIsolated { model.flushTranscriptEdit() }
+            MainActor.assumeIsolated {
+                model.flushPrompt()
+                model.flushTranscriptEdit()
+            }
         }
         // Once per launch, unless turned off; deferred so it doesn't compete with startup.
         // Failures are silent.

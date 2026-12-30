@@ -27,6 +27,11 @@ public final class AppModel {
     public private(set) var progressLabel: String?
     public private(set) var progressFraction: Double = 0
     public var errorMessage: String?
+    /// The Spelling hints field. Written to `settings.prompt` (trimmed) once typing pauses,
+    /// on `flushPrompt()`, and before a transcription starts.
+    public var promptDraft: String {
+        didSet { if promptDraft != oldValue { schedulePromptSave() } }
+    }
     public private(set) var recents: [HistorySummary] = []
     /// Saved on every change. Turning `keepHistory` off clears history and recents.
     public var settings: Settings {
@@ -80,6 +85,8 @@ public final class AppModel {
     @ObservationIgnored private var historySaveTask: Task<Void, Never>?
     /// How long typing must pause before an edit is written to history (Electron: 600 ms).
     @ObservationIgnored var historySaveDelay: Duration = .milliseconds(600)
+    @ObservationIgnored private var promptSaveTask: Task<Void, Never>?
+    @ObservationIgnored var promptSaveDelay: Duration = .milliseconds(500)
     @ObservationIgnored private let fetch: Fetch
     @ObservationIgnored var summaryTask: Task<Summary, Error>?
     @ObservationIgnored var summaryRun = 0
@@ -96,7 +103,9 @@ public final class AppModel {
         self.defaults = defaults
         self.fetch = fetch
         // Initial values: observers don't run during init, so launching writes nothing.
-        settings = settingsStore.load()
+        let loaded = settingsStore.load()
+        settings = loaded
+        promptDraft = loaded.prompt
         hasAPIKey = keyStore.get() != nil
         let last: SummaryKind = defaults.string(forKey: summaryKindKey) == "notes" ? .notes : .overview
         lastChosenKind = last
@@ -259,6 +268,7 @@ public final class AppModel {
 
     public func transcribe() async {
         guard state == .loaded, let media else { return }
+        flushPrompt() // ⌘↩ can fire while the hints field still has focus
         errorMessage = nil
         clearSummary()
         liveSegments = []
@@ -380,6 +390,24 @@ public final class AppModel {
         if !history.update(id, text: transcript) {
             errorMessage = "Couldn't save your changes to your recent transcripts."
         }
+    }
+
+    private func schedulePromptSave() {
+        promptSaveTask?.cancel()
+        let delay = promptSaveDelay
+        promptSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.flushPrompt()
+        }
+    }
+
+    /// Saves the hints now (blur, submit, quit, start of a run).
+    public func flushPrompt() {
+        promptSaveTask?.cancel()
+        promptSaveTask = nil
+        let value = promptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value != settings.prompt { settings.prompt = value }
     }
 
     private func discardPendingEdit() {

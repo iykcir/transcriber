@@ -24,11 +24,13 @@ struct ControlsBar: View {
                 Toggle("Translate to English", isOn: $model.settings.translate)
                     .toggleStyle(.checkbox)
                     .help("Have Whisper translate the speech into English as it transcribes")
-                TextField("Spelling hints…", text: $model.settings.prompt)
+                TextField("Spelling hints…", text: $model.promptDraft)
                     .textFieldStyle(.roundedBorder)
                     .focused($hintsFocused)
-                    .onChange(of: model.settings.prompt) { _, new in
-                        if new.count > 600 { model.settings.prompt = String(new.prefix(600)) }
+                    .onSubmit { model.flushPrompt() }
+                    .onChange(of: hintsFocused) { _, focused in if !focused { model.flushPrompt() } }
+                    .onChange(of: model.promptDraft) { _, new in
+                        if new.count > 600 { model.promptDraft = String(new.prefix(600)) }
                     }
                     .accessibilityLabel("Spelling hints")
                 Button { Task { await model.transcribe() } } label: {
@@ -38,7 +40,7 @@ struct ControlsBar: View {
                 .disabled(!model.commands.transcribe)
             }
             .disabled(running)
-            if hintsFocused && !model.settings.prompt.isEmpty {
+            if hintsFocused && !model.promptDraft.isEmpty {
                 Text(spellingHintsHelp).font(.caption).foregroundStyle(.secondary)
             }
         }

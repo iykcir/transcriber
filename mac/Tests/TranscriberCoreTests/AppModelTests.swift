@@ -991,6 +991,25 @@ private func settle() async {
         await until("debounced write") { rig.history.get(id)?.text == "hey" }
     }
 
+    @Test func spellingHintsAreSavedOnceTypingPauses() async throws {
+        let rig = Rig()
+        rig.model.promptSaveDelay = .milliseconds(100)
+        rig.model.promptDraft = "O"
+        rig.model.promptDraft = "Okonkwo, "
+        #expect(rig.settingsStore.load().prompt == "") // nothing written per keystroke
+        await until("debounced settings write") { rig.settingsStore.load().prompt == "Okonkwo," }
+        #expect(rig.model.settings.prompt == "Okonkwo,")
+    }
+
+    @Test func transcribeUsesHintsStillPending() async throws {
+        let rig = Rig()
+        rig.model.promptDraft = "Kubernetes"
+        await rig.loadTalk()
+        await rig.model.transcribe()
+        #expect(rig.engine.requests.get.first?.settings.prompt == "Kubernetes")
+        #expect(rig.settingsStore.load().prompt == "Kubernetes")
+    }
+
     @Test func pendingEditIsFlushedWhenLeaving() async throws {
         let rig = Rig()
         let other = try #require(rig.history.add(name: "B", fileName: "b", source: "/b.mp3", text: "bee"))
