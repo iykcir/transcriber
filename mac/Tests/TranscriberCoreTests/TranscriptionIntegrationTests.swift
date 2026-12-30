@@ -103,6 +103,63 @@ private func processes(matching s: String) -> String {
     shell("/usr/bin/pgrep", ["-f", s]).out.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+
+// MARK: AppModel end to end (Task 19: trim, then transcribe)
+
+/// Forwards to the real engine and records every live segment.
+private final class RecordingEngine: TranscriptionServing, @unchecked Sendable {
+    let engine: TranscriptionEngine
+    private let lock = NSLock()
+    private var segs: [Segment] = []
+    var segments: [Segment] { lock.withLock { segs } }
+    init(_ engine: TranscriptionEngine) { self.engine = engine }
+
+    func transcribe(_ r: TranscribeRequest, onEvent: @escaping @Sendable (TranscribeEvent) -> Void) async throws -> String {
+        try await engine.transcribe(r) { [weak self] event in
+            if case .segment(let s) = event { self?.lock.withLock { self?.segs.append(s) } }
+            onEvent(event)
+        }
+    }
+    func waveform(for s: MediaSource, buckets: Int) async throws -> (Waveform, previewURL: URL) {
+        try await engine.waveform(for: s, buckets: buckets)
+    }
+    func clearPreviewCache() async { await engine.clearPreviewCache() }
+}
+
+private struct NoKey: APIKeyStoring {
+    func save(_ key: String) throws {}
+    func remove() throws {}
+    func get() -> String? { nil }
+}
+
+private struct NoSummaries: Summarizing {
+    func summarize(_ transcript: String, apiKey: String, kind: SummaryKind) async throws -> Summary {
+        throw URLError(.notConnectedToInternet)
+    }
+}
+
+private struct NoPodcasts: PodcastResolving {
+    func resolve(_ url: String) async throws -> ResolvedEpisode { throw URLError(.notConnectedToInternet) }
+    func expandShortLink(_ url: String) async throws -> String { throw URLError(.notConnectedToInternet) }
+}
+
+/// The middle of the longest quiet run in the waveform's middle 70 %: the pause between sentences.
+private func sentenceGap(_ w: Waveform) -> Double? {
+    let n = w.peaks.count
+    let quiet = (w.peaks.max() ?? 0) * 0.05
+    var best: (Int, Int)?, runStart: Int?
+    for i in Int(Double(n) * 0.15)..<Int(Double(n) * 0.85) {
+        if w.peaks[i] <= quiet {
+            if runStart == nil { runStart = i }
+            if let r = runStart, (best.map { $0.1 - $0.0 } ?? -1) < i - r { best = (r, i) }
+        } else {
+            runStart = nil
+        }
+    }
+    guard let best else { return nil }
+    return (Double(best.0 + best.1) / 2 + 0.5) / Double(n) * w.duration
+}
+
 @Suite(.enabled(if: integrationModel != nil), .serialized) struct TranscriptionIntegrationTests {
     @Test(.timeLimit(.minutes(3))) func transcribesSpeechAndTrims() async throws {
         let env = try Env(model: integrationModel!)
@@ -121,6 +178,44 @@ private func processes(matching s: String) -> String {
             TranscribeRequest(source: .file(file), start: 0, end: 1.0, settings: env.settings),
             onEvent: { _ in })
         #expect(trimmed.count < full.count)
+        #expect(env.tempWavs().isEmpty)
+    }
+
+    /// The brief's "trim the fixture to its second half, then transcribe" check, through AppModel:
+    /// the real waveform, `setTrim` past the pause, and the real engine.
+    @MainActor
+    @Test(.timeLimit(.minutes(3))) func appModelTranscribesOnlyTheTrimmedHalf() async throws {
+        let env = try Env(model: integrationModel!)
+        defer { env.cleanup() }
+        let file = try env.say()
+        SettingsStore(fileURL: env.work.appendingPathComponent("config.json")).save(env.settings)
+        let engine = RecordingEngine(env.engine)
+        let suite = "it-\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let model = AppModel(engine: engine,
+                             history: HistoryStore(fileURL: env.work.appendingPathComponent("history.json")),
+                             settingsStore: SettingsStore(fileURL: env.work.appendingPathComponent("config.json")),
+                             keyStore: NoKey(), summarizer: NoSummaries(), podcasts: NoPodcasts(),
+                             defaults: UserDefaults(suiteName: suite)!,
+                             fetch: { _ in throw URLError(.notConnectedToInternet) })
+        await model.load(.file(file))
+        let waveform = try #require(model.media?.waveform)
+        #expect(model.media?.previewURL == file)
+        let gap = try #require(sentenceGap(waveform))
+        model.setTrim(start: gap, end: nil)
+        #expect(model.start == gap && model.end == nil)
+
+        await model.transcribe()
+        #expect(model.state == .transcribed)
+        let text = model.transcript.lowercased()
+        #expect(text.contains("test"))
+        #expect(!text.contains("hello"))
+        // The sweep moved through the trimmed half only.
+        let sweeps = engine.segments.indices.compactMap {
+            sweepTime(segments: Array(engine.segments[...$0]), start: gap, end: nil, duration: waveform.duration)
+        }
+        #expect(!sweeps.isEmpty)
+        #expect(sweeps.allSatisfy { $0 > gap && $0 <= waveform.duration })
         #expect(env.tempWavs().isEmpty)
     }
 

@@ -19,9 +19,9 @@ public final class AppModel {
 
     public private(set) var state: AppState = .empty
     public private(set) var media: LoadedMedia?
-    /// The trim selection; nil when it starts at 0 / runs to the end.
-    public var start: Double?
-    public var end: Double?
+    /// The trim selection; nil when it starts at 0 / runs to the end. Set with `setTrim`.
+    public private(set) var start: Double?
+    public private(set) var end: Double?
     public private(set) var transcript = ""
     public private(set) var liveSegments: [Segment] = []
     public private(set) var progressLabel: String?
@@ -269,6 +269,18 @@ public final class AppModel {
         state = .empty
         refreshRecents()
         if let file { await load(.file(file)) }
+    }
+
+    // MARK: Trimming
+
+    /// Sets the trim selection, clamped into the file with the handles' minimum gap. An end
+    /// that reaches the file's end is stored as nil, so a full-file selection passes no trim.
+    /// Ignored unless loaded with a waveform (the handles are locked while transcribing).
+    public func setTrim(start: Double?, end: Double?) {
+        guard state == .loaded, let duration = usableDuration(media?.waveform?.duration) else { return }
+        let trim = normalizedTrim(start: start, end: end, duration: duration)
+        if self.start != trim.start { self.start = trim.start }
+        if self.end != trim.end { self.end = trim.end }
     }
 
     // MARK: Transcribing

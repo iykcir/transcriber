@@ -337,12 +337,72 @@ private func settle() async {
     @Test func transcribePassesTrimAndSettings() async throws {
         let rig = Rig(settings: { $0.language = "de" })
         await rig.loadTalk()
-        rig.model.start = 1.5
-        rig.model.end = 4
+        rig.model.setTrim(start: 1.5, end: 4)
         await rig.model.transcribe()
         let r = try #require(rig.engine.requests.get.first)
         #expect(r.start == 1.5 && r.end == 4)
         #expect(r.settings.language == "de")
+    }
+
+    @Test func setTrimNormalisesAndClamps() async {
+        let rig = Rig()
+        await rig.loadTalk() // duration 12
+        rig.model.setTrim(start: 6, end: 9)
+        #expect(rig.model.start == 6 && rig.model.end == 9)
+        rig.model.setTrim(start: 0, end: 12)
+        #expect(rig.model.start == nil && rig.model.end == nil)
+        rig.model.setTrim(start: -1, end: 6)
+        #expect(rig.model.start == nil && rig.model.end == 6)
+        rig.model.setTrim(start: 5, end: 5.1)
+        #expect(rig.model.start == 5 && rig.model.end == 5.5)
+    }
+
+    @Test func fullFileSelectionPassesNoTrim() async throws {
+        let rig = Rig()
+        await rig.loadTalk()
+        rig.model.setTrim(start: 0.01, end: 11.99)
+        await rig.model.transcribe()
+        let r = try #require(rig.engine.requests.get.first)
+        #expect(r.start == nil && r.end == nil)
+    }
+
+    @Test func setTrimIsIgnoredUnlessLoaded() async {
+        let rig = Rig()
+        rig.model.setTrim(start: 1, end: 2)
+        #expect(rig.model.start == nil && rig.model.end == nil) // empty
+        await rig.transcribedTalk()
+        rig.model.setTrim(start: 1, end: 2)
+        #expect(rig.model.start == nil && rig.model.end == nil) // transcribed
+
+        let running = Rig()
+        running.engine.transcribeHandler.set({ _, _ in
+            try await Task.sleep(for: .seconds(30))
+            return "never"
+        })
+        await running.loadTalk()
+        let run = Task { await running.model.transcribe() }
+        await until("transcribing") { running.model.state == .transcribing }
+        running.model.setTrim(start: 1, end: 2)
+        #expect(running.model.start == nil && running.model.end == nil) // transcribing
+        running.model.cancel()
+        await run.value
+    }
+
+    @Test func setTrimIsIgnoredWithoutAWaveform() async {
+        let rig = Rig()
+        rig.engine.waveformHandler.set({ _ in throw URLError(.cannotDecodeContentData) })
+        await rig.loadTalk()
+        #expect(rig.model.state == .loaded && rig.model.media?.waveform == nil)
+        rig.model.setTrim(start: 1, end: 2)
+        #expect(rig.model.start == nil && rig.model.end == nil)
+    }
+
+    @Test func newMediaClearsTheTrim() async {
+        let rig = Rig()
+        await rig.loadTalk()
+        rig.model.setTrim(start: 2, end: 4)
+        await rig.model.load(.file(rig.file("other.mp3")))
+        #expect(rig.model.start == nil && rig.model.end == nil)
     }
 
     @Test func cancelReturnsToLoadedWithoutError() async {

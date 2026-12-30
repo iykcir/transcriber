@@ -18,7 +18,7 @@ struct ContentView: View {
                 else { Spacer(minLength: 0) }
             case .resolving, .loaded, .transcribing, .transcribed:
                 if let media = model.media { LoadedBar(model: model, media: media) }
-                // Task 19: the waveform trim view goes here.
+                if model.media?.waveform != nil { MediaPreview(model: model) }
                 if model.state == .loaded || model.state == .transcribing || model.state == .resolving {
                     ControlsBar(model: model)
                 }
