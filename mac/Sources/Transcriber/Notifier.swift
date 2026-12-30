@@ -11,8 +11,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         Bundle.main.bundleIdentifier == nil ? nil : .current()
     }
 
+    /// At launch: sets the click handler and asks for permission up front, not at the first notice.
     func activate() {
-        center?.delegate = self
+        guard let center else { return }
+        center.delegate = self
+        Task { _ = try? await center.requestAuthorization(options: [.alert, .sound]) }
     }
 
     func notify(_ outcome: JobOutcome, name: String) {
@@ -21,10 +24,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         content.title = notice.title
         content.body = notice.body
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-        Task {
-            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
-            try? await center.add(request)
-        }
+        Task { try? await center.add(request) }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,

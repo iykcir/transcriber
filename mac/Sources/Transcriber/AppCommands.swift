@@ -4,7 +4,8 @@ import TranscriberCore
 import UniformTypeIdentifiers
 
 // The menu bar, mirroring src/main.js:86-167. Transcribe, Export and Copy follow
-// CommandAvailability; Open Audio… is allowed whenever new media may be loaded.
+// CommandAvailability; Open Audio… is allowed whenever new media may be loaded. Unlike
+// Electron's modal Settings overlay, the Settings window doesn't disable them.
 
 extension Notification.Name {
     /// Posted by File → Export… (⌘S); the transcript toolbar opens its export menu.
@@ -21,7 +22,7 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Open Audio…") { OpenAudioPanel.present(model) }
                 .keyboardShortcut("o")
-                .disabled(!canLoadMedia(model.state) || model.settingsOpen)
+                .disabled(!canLoadMedia(model.state))
             Divider()
             Button("Transcribe") { Task { await model.transcribe() } }
                 .keyboardShortcut(.return)

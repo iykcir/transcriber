@@ -7,13 +7,14 @@ struct SettingsView: View {
     @Bindable var model: AppModel
     @State private var keyInput = ""
     @State private var keyError: String?
+    @State private var confirmHistoryOff = false
 
     var body: some View {
         Form {
             Section("Transcripts") {
                 Toggle("Include timestamps", isOn: $model.settings.timestamps)
                 Toggle("Remove filler words (uh, um)", isOn: $model.settings.removeFillers)
-                Toggle("Keep recent transcripts on this Mac", isOn: $model.settings.keepHistory)
+                Toggle("Keep recent transcripts on this Mac", isOn: keepHistory)
             }
 
             Section("Summaries") {
@@ -59,12 +60,25 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { model.settingsOpen = true }
         .onDisappear {
-            model.settingsOpen = false
             keyInput = ""
             keyError = nil
         }
+        .alert("Turn off history?", isPresented: $confirmHistoryOff) {
+            Button("Delete", role: .destructive) { model.settings.keepHistory = false }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This deletes your saved transcripts.")
+        }
+    }
+
+    /// Turning history off deletes history.json, so it asks first; Cancel leaves it on.
+    private var keepHistory: Binding<Bool> {
+        Binding(
+            get: { model.settings.keepHistory },
+            set: { on in
+                if on { model.settings.keepHistory = true } else { confirmHistoryOff = true }
+            })
     }
 
     /// Shown off without a key, as in Electron; the saved preference is kept.

@@ -39,10 +39,10 @@ private final class Box<T>: @unchecked Sendable {
                 onLaunch: { p in pid.withValue { $0 = p } })
         }
         try await Task.sleep(for: .milliseconds(200))
-        let start = Date()
+        let start = SuspendingClock.now
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(Date().timeIntervalSince(start) < 3)
+        #expect(SuspendingClock.now - start < .seconds(3))
         let p = pid.withValue { $0 }
         #expect(p > 0)
         #expect(kill(p, 0) != 0)
@@ -82,10 +82,11 @@ private final class Box<T>: @unchecked Sendable {
             try await runProcess(URL(fileURLWithPath: "/bin/sh"), ["-c", script])
         }
         try await Task.sleep(for: .milliseconds(300))
-        let start = Date()
+        // Awake time: the Mac can sleep mid-test (a 214 s Maintenance Sleep failed a Date-based check).
+        let start = SuspendingClock.now
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
-        #expect(Date().timeIntervalSince(start) < 6)
+        #expect(SuspendingClock.now - start < .seconds(6))
         // Clean up the surviving grandchild.
         let pkill = Process()
         pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")

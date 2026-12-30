@@ -116,9 +116,9 @@ private func ep(_ title: String, _ date: Date?, _ durationSec: Double?, mediaURL
             + "<description><![CDATA[" + String(repeating: "lorem ipsum ", count: 80) + "]]></description>"
             + "<enclosure url=\"https://example.com/a.mp3\"/></item>\n"
         let xml = "<rss><channel>" + String(repeating: item, count: 5_000) + "</channel></rss>"
-        let start = Date()
+        let start = SuspendingClock.now
         #expect(parseRssItems(xml).count == 5_000)
-        #expect(Date().timeIntervalSince(start) < 5) // the regex-based scan this replaced needed ~10 s for 20 MB
+        #expect(SuspendingClock.now - start < .seconds(5)) // the regex-based scan this replaced needed ~10 s for 20 MB
     }
 
     @Test func normalizeTitleIgnoresQuoteStyleDashesAndPunctuation() {

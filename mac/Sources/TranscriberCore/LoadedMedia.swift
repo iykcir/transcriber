@@ -102,3 +102,31 @@ private func stripExtension(_ name: String) -> String {
     guard let dot = name.lastIndex(of: "."), name.index(after: dot) < name.endIndex else { return name }
     return String(name[..<dot])
 }
+
+// MARK: YouTube titles
+
+/// A YouTube link, by host, as src/renderer.js tests it.
+func isYouTubeLink(_ url: URL) -> Bool {
+    let host = url.host?.lowercased() ?? ""
+    return host.contains("youtube.com") || host.contains("youtu.be")
+}
+
+/// JavaScript's encodeURIComponent: everything but A–Z a–z 0–9 - _ . ! ~ * ' ( ) is escaped.
+private let uriComponentAllowed = CharacterSet(
+    charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+
+/// The video's title and channel from YouTube's public oEmbed endpoint, or nil on any failure.
+/// Port of the lookup in src/renderer.js loadUrl.
+func youTubeTitle(for url: URL, fetch: Fetch) async -> (title: String, author: String?)? {
+    struct OEmbed: Decodable {
+        let title: String
+        let author_name: String?
+    }
+    guard let encoded = url.absoluteString.addingPercentEncoding(withAllowedCharacters: uriComponentAllowed),
+          let endpoint = URL(string: "https://www.youtube.com/oembed?url=\(encoded)&format=json") else { return nil }
+    let request = URLRequest(url: endpoint, timeoutInterval: 10)
+    guard let (data, response) = try? await fetch(request),
+          let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+          let info = try? JSONDecoder().decode(OEmbed.self, from: data), !info.title.isEmpty else { return nil }
+    return (info.title, info.author_name)
+}

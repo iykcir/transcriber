@@ -17,7 +17,8 @@ private final class RunState: @unchecked Sendable {
     private var stderr = Data()
     private var cancelled = false
     private var exited = false
-    private var exitedAt = Date.distantFuture
+    /// Awake time: a Mac that sleeps mid-run (or a clock change) must not stretch or cut the 2 s limits.
+    private var exitedAt: SuspendingClock.Instant?
     private var pending = 3  // stdout reader, stderr reader, process exit
     private var finished = false
     private var launched = false
@@ -30,10 +31,16 @@ private final class RunState: @unchecked Sendable {
 
     func collected() -> (Data, Data) { lock.withLock { (stdout, stderr) } }
 
-    func markExited() { lock.withLock { exited = true; exitedAt = Date() } }
+    func markExited() { lock.withLock { exited = true; exitedAt = .now } }
 
-    /// When the process exited, or `.distantFuture` while it is still running.
-    var exitTime: Date { lock.withLock { exitedAt } }
+    /// When the process exited, or nil while it is still running.
+    var exitTime: SuspendingClock.Instant? { lock.withLock { exitedAt } }
+
+    /// Whether the process exited at least `limit` ago, and `since` is also that long ago.
+    private func quietFor(_ limit: Duration, since: SuspendingClock.Instant? = nil) -> Bool {
+        guard let exit = exitTime else { return false }
+        return SuspendingClock.now - max(exit, since ?? exit) >= limit
+    }
 
     /// Marks one of the three parts done; true for the caller that completes the last one.
     func partDone() -> Bool { lock.withLock { pending -= 1; return pending == 0 } }
@@ -84,7 +91,7 @@ private final class RunState: @unchecked Sendable {
         let handle = (isStdout ? outPipe : errPipe).fileHandleForReading
         let fd = handle.fileDescriptor
         var buf = [UInt8](repeating: 0, count: 65536)
-        var lastData = Date()
+        var lastData = SuspendingClock.now
         loop: while true {
             var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let r = poll(&pfd, 1, 100)
@@ -94,7 +101,7 @@ private final class RunState: @unchecked Sendable {
             }
             if r == 0 {
                 // After exit, a silent pipe for 2 s means a grandchild holds it open.
-                if Date().timeIntervalSince(max(lastData, exitTime)) >= 2 { break }
+                if quietFor(.seconds(2), since: lastData) { break }
                 continue
             }
             let n = buf.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
@@ -104,8 +111,8 @@ private final class RunState: @unchecked Sendable {
             }
             if n == 0 { break }
             // A cancelled run must end soon after the direct child exits, even if a grandchild keeps writing.
-            if wasCancelled, Date().timeIntervalSince(exitTime) >= 2 { break }
-            lastData = Date()
+            if wasCancelled, quietFor(.seconds(2)) { break }
+            lastData = .now
             let data = Data(buf[0..<n])
             if collect { append(data, toStdout: isStdout) }
             callback?(data)

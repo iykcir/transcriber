@@ -9,8 +9,8 @@ import Observation
 // longer matches, so a late waveform, podcast resolve, live segment or summary
 // never lands on newer media or its history entry.
 
-private let summaryKindKey = "summaryKind"
-private let summaryCollapsedKey = "summaryCollapsed"
+let summaryKindKey = "summaryKind"
+let summaryCollapsedKey = "summaryCollapsed"
 
 @MainActor
 @Observable
@@ -33,27 +33,27 @@ public final class AppModel {
         didSet { settingsChanged(from: oldValue) }
     }
     public private(set) var currentHistoryID: String?
-    /// Set by the Settings window; menu commands are off while it is open.
-    public var settingsOpen = false
 
     // MARK: Summary state
 
-    public private(set) var hasAPIKey: Bool
-    public private(set) var summaries = Summaries()
-    public private(set) var summaryShown: SummaryKind
-    public private(set) var summaryRunning: SummaryKind?
-    public private(set) var summaryErrors: [SummaryKind: String] = [:]
-    public private(set) var summaryCollapsed: Bool
+    public internal(set) var hasAPIKey: Bool
+    public internal(set) var summaries = Summaries()
+    public internal(set) var summaryShown: SummaryKind
+    public internal(set) var summaryRunning: SummaryKind?
+    public internal(set) var summaryErrors: [SummaryKind: String] = [:]
+    public internal(set) var summaryCollapsed: Bool
     /// The kind last picked on the switch; only `chooseSummaryKind` changes it.
-    public private(set) var lastChosenKind: SummaryKind
+    public internal(set) var lastChosenKind: SummaryKind
 
     public var summaryCard: SummaryView {
         summaryView(hasKey: hasAPIKey, summaries: summaries, shown: summaryShown,
                     running: summaryRunning, errors: summaryErrors)
     }
 
+    /// Settings is a separate window here, not Electron's modal overlay, and menu commands go to
+    /// the key window, so an open Settings window doesn't disable them.
     public var commands: CommandAvailability {
-        CommandAvailability(state: state, settingsOpen: settingsOpen)
+        CommandAvailability(state: state, settingsOpen: false)
     }
 
     /// Called when a transcription ends, with the media's name (Dock progress, notifications).
@@ -64,23 +64,29 @@ public final class AppModel {
     // MARK: Dependencies and in-flight work
 
     @ObservationIgnored private let engine: TranscriptionServing
-    @ObservationIgnored private let history: HistoryStore
+    @ObservationIgnored let history: HistoryStore
     @ObservationIgnored private let settingsStore: SettingsStore
-    @ObservationIgnored private let keyStore: APIKeyStoring
-    @ObservationIgnored private let summarizer: Summarizing
+    @ObservationIgnored let keyStore: APIKeyStoring
+    @ObservationIgnored let summarizer: Summarizing
     @ObservationIgnored private let podcasts: PodcastResolving
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored let defaults: UserDefaults
 
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var transcribeTask: Task<String, Error>?
     @ObservationIgnored private var transcribeRun = 0
     @ObservationIgnored private var cancelling = false
-    @ObservationIgnored private var summaryTask: Task<Summary, Error>?
-    @ObservationIgnored private var summaryRun = 0
+    @ObservationIgnored private var titleTask: Task<Void, Never>?
+    @ObservationIgnored private var linkRequest = 0
+    @ObservationIgnored private var historySaveTask: Task<Void, Never>?
+    /// How long typing must pause before an edit is written to history (Electron: 600 ms).
+    @ObservationIgnored var historySaveDelay: Duration = .milliseconds(600)
+    @ObservationIgnored private let fetch: Fetch
+    @ObservationIgnored var summaryTask: Task<Summary, Error>?
+    @ObservationIgnored var summaryRun = 0
 
     public init(engine: TranscriptionServing, history: HistoryStore, settingsStore: SettingsStore,
                 keyStore: APIKeyStoring, summarizer: Summarizing, podcasts: PodcastResolving,
-                defaults: UserDefaults = .standard) {
+                defaults: UserDefaults = .standard, fetch: @escaping Fetch = defaultFetch) {
         self.engine = engine
         self.history = history
         self.settingsStore = settingsStore
@@ -88,6 +94,7 @@ public final class AppModel {
         self.summarizer = summarizer
         self.podcasts = podcasts
         self.defaults = defaults
+        self.fetch = fetch
         // Initial values: observers don't run during init, so launching writes nothing.
         settings = settingsStore.load()
         hasAPIKey = keyStore.get() != nil
@@ -139,7 +146,22 @@ public final class AppModel {
             self.media?.previewURL = result.previewURL
         }
         previewTask = task
+
+        // A YouTube link shows its real title once oEmbed answers; on failure it keeps the link.
+        var title: Task<Void, Never>?
+        if episode == nil, case .remote(let url) = s, isYouTubeLink(url) {
+            let fetch = self.fetch
+            title = Task { [weak self] in
+                guard let info = await youTubeTitle(for: url, fetch: fetch) else { return }
+                guard let self, generation == self.mediaGeneration else { return }
+                self.media?.name = info.title
+                self.media?.fileName = info.title
+                self.media?.subtitle = info.author.map { "YouTube · \($0)" } ?? "YouTube"
+            }
+            titleTask = title
+        }
         await task.value
+        await title?.value
     }
 
     /// A pasted link: a podcast episode is resolved first; a show link is refused
@@ -147,6 +169,8 @@ public final class AppModel {
     public func loadLink(_ text: String) async {
         var link = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !link.isEmpty, canLoadMedia(state) else { return }
+        linkRequest += 1
+        let request = linkRequest
         var kind = podcastLinkKind(link)
         // A short link could be an episode or a whole show: find out before changing anything.
         if kind == .spotifyShort {
@@ -154,10 +178,13 @@ public final class AppModel {
             do {
                 link = try await podcasts.expandShortLink(link).trimmingCharacters(in: .whitespacesAndNewlines)
             } catch {
-                if generation == mediaGeneration { errorMessage = describe(error, fallback: podcastFallback) }
+                if request == linkRequest, generation == mediaGeneration {
+                    errorMessage = describe(error, fallback: podcastFallback)
+                }
                 return
             }
-            guard generation == mediaGeneration, canLoadMedia(state) else { return }
+            // Another link pasted meanwhile wins, even one that changed nothing (a show link).
+            guard request == linkRequest, generation == mediaGeneration, canLoadMedia(state) else { return }
             kind = podcastLinkKind(link)
             if kind == nil || kind == .spotifyShort {
                 errorMessage = PodcastError.spotifyUnreadable.errorDescription
@@ -259,13 +286,16 @@ public final class AppModel {
         sink.finish() // events delivered after the run ends are dropped
         await consumer.value
         transcribeTask = nil
-        guard run == transcribeRun, generation == mediaGeneration else { return }
-
         let wasCancelled = cancelling
         cancelling = false
         liveSegments = []
         progressLabel = nil
         progressFraction = 0
+        guard run == transcribeRun, generation == mediaGeneration else {
+            // The result belongs to other media; just don't stay stuck in a run.
+            if state == .transcribing { state = self.media == nil ? .empty : .loaded }
+            return
+        }
         switch result {
         case .success(let text):
             await finishTranscription(text, media: media, generation: generation)
@@ -325,13 +355,34 @@ public final class AppModel {
 
     // MARK: Transcript and recents
 
-    /// The user's edit (or a translation); written back to the history entry.
+    /// The user's edit (or a translation). Written back to the history entry once typing
+    /// pauses, so a keystroke doesn't rewrite history.json.
     public func editTranscript(_ text: String) {
         transcript = text
+        guard currentHistoryID != nil else { return }
+        historySaveTask?.cancel()
+        let delay = historySaveDelay
+        historySaveTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.flushTranscriptEdit()
+        }
+    }
+
+    /// Writes a pending edit now (before the transcript on screen is replaced, or at quit).
+    public func flushTranscriptEdit() {
+        guard let task = historySaveTask else { return }
+        task.cancel()
+        historySaveTask = nil
         guard let id = currentHistoryID else { return }
-        if !history.update(id, text: text) {
+        if !history.update(id, text: transcript) {
             errorMessage = "Couldn't save your changes to your recent transcripts."
         }
+    }
+
+    private func discardPendingEdit() {
+        historySaveTask?.cancel()
+        historySaveTask = nil
     }
 
     public func openRecent(_ id: String) {
@@ -353,7 +404,10 @@ public final class AppModel {
         if !history.remove(id) {
             errorMessage = "Couldn't remove this transcript from your recent transcripts."
         }
-        if currentHistoryID == id { currentHistoryID = nil }
+        if currentHistoryID == id {
+            discardPendingEdit()
+            currentHistoryID = nil
+        }
         refreshRecents()
     }
 
@@ -368,6 +422,7 @@ public final class AppModel {
         }
         // Turning history off also forgets what was kept.
         if old.keepHistory && !settings.keepHistory {
+            discardPendingEdit()
             if !history.clear() {
                 errorMessage = "Couldn't clear your recent transcripts."
             }
@@ -376,104 +431,18 @@ public final class AppModel {
         }
     }
 
-    // MARK: Summaries
-
-    public func summarize(_ kind: SummaryKind) async {
-        guard hasAPIKey, summaryRunning == nil else { return }
-        summaryShown = kind // show the run, without changing the remembered choice
-        summaryErrors[kind] = nil
-        guard let key = keyStore.get() else {
-            summaryErrors[kind] = "Add your Anthropic API key in Settings."
-            return
-        }
-        summaryRun += 1
-        let run = summaryRun
-        let generation = mediaGeneration
-        let historyID = currentHistoryID
-        summaryRunning = kind
-        let text = transcript
-        let summarizer = self.summarizer
-        let task = Task { try await summarizer.summarize(text, apiKey: key, kind: kind) }
-        summaryTask = task
-        let result = await task.result
-        guard run == summaryRun, generation == mediaGeneration else { return }
-        summaryTask = nil
-        summaryRunning = nil
-        switch result {
-        case .success(let summary):
-            summaries[kind] = summary
-            if let historyID, historyID == currentHistoryID,
-               !history.updateSummary(historyID, kind: kind, summary: summary) {
-                errorMessage = "Couldn't save the summary to your recent transcripts."
-            }
-        case .failure(let error):
-            if !(error is CancellationError) {
-                summaryErrors[kind] = describe(error, fallback: "Summarizing failed.")
-            }
-        }
-    }
-
-    public func cancelSummary() {
-        summaryRun += 1
-        summaryTask?.cancel()
-        summaryTask = nil
-        summaryRunning = nil
-    }
-
-    /// A pick on the Overview / Notes switch. Never starts a request.
-    public func chooseSummaryKind(_ k: SummaryKind) {
-        summaryShown = k
-        lastChosenKind = k
-        defaults.set(k.rawValue, forKey: summaryKindKey)
-    }
-
-    public func toggleSummaryCollapsed() {
-        summaryCollapsed.toggle()
-        defaults.set(summaryCollapsed, forKey: summaryCollapsedKey)
-    }
-
-    /// Returns an error message for Settings, or nil when the key was saved.
-    public func saveAPIKey(_ key: String) -> String? {
-        do {
-            try keyStore.save(key)
-            hasAPIKey = true
-            return nil
-        } catch {
-            return describe(error, fallback: APIKeyError.unavailable.errorDescription ?? "")
-        }
-    }
-
-    /// Also stops a summary in flight. Saved summaries stay; `autoSummarize` is left as it was.
-    public func removeAPIKey() {
-        if summaryRunning != nil { cancelSummary() }
-        do {
-            try keyStore.remove()
-        } catch {
-            errorMessage = describe(error, fallback: APIKeyError.unavailable.errorDescription ?? "")
-        }
-        hasAPIKey = keyStore.get() != nil
-    }
-
-    /// Forgets the summaries on screen (new media, closed file) and stops any request.
-    private func clearSummary() {
-        summaryTask?.cancel()
-        summaryTask = nil
-        summaryRun += 1
-        summaries = Summaries()
-        summaryRunning = nil
-        summaryErrors = [:]
-        summaryShown = lastChosenKind
-    }
-
     // MARK: Helpers
 
     /// Clears everything tied to the media on screen and starts a new generation.
     private func resetForNewMedia() {
+        errorMessage = nil
+        flushTranscriptEdit() // its write error, if any, stays visible
         mediaGeneration += 1
         previewTask?.cancel()
         previewTask = nil
+        titleTask?.cancel()
+        titleTask = nil
         currentHistoryID = nil
-        errorMessage = nil
         clearSummary()
         transcript = ""
         liveSegments = []
@@ -494,7 +463,7 @@ public final class AppModel {
 private let podcastFallback = PodcastError.other.errorDescription ?? ""
 
 /// The error's own message when it has one written for people.
-private func describe(_ error: Error, fallback: String) -> String {
+func describe(_ error: Error, fallback: String) -> String {
     if let e = error as? LocalizedError, let d = e.errorDescription, !d.isEmpty { return d }
     return fallback
 }

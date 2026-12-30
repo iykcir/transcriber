@@ -62,6 +62,12 @@ final class AppShell {
         notifier.activate()
         dock.track(model)
         model.onJobFinished = { [notifier] outcome, name in notifier.notify(outcome, name: name) }
+        // A transcript edit still waiting for its debounced save is written before quitting.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { model.flushTranscriptEdit() }
+        }
         // Once per launch, unless turned off; deferred so it doesn't compete with startup.
         // Failures are silent.
         Task {

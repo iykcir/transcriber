@@ -107,36 +107,62 @@ private let spotifyShowLink = "https://open.spotify.com/show/0123456789abcdefghi
 
 // MARK: Rig
 
+private func httpResponse(_ url: URL, status: Int) -> HTTPURLResponse {
+    HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+}
+
 @MainActor
 private final class Rig {
     let dir: URL
+    let suiteName: String
     let engine = FakeEngine()
     let keys: FakeKeyStore
     let summarizer = FakeSummarizer()
     let resolver = FakeResolver()
+    /// Every request the model fetches. The default fails, so no test touches the network.
+    let fetchHandler = Locked<Fetch>({ _ in throw URLError(.notConnectedToInternet) })
+    let fetched = Locked<[URLRequest]>([])
     let history: HistoryStore
     let settingsStore: SettingsStore
     let defaults: UserDefaults
     let model: AppModel
     var finished: [(JobOutcome, String)] = []
 
-    init(key: String? = nil, history: HistoryStore? = nil, settings: ((inout Settings) -> Void)? = nil,
-         defaults: UserDefaults? = nil) {
+    /// `historyBlocked` / `settingsBlocked` put the store's file under a regular file, so writes fail.
+    init(key: String? = nil, historyBlocked: Bool = false, settingsBlocked: Bool = false,
+         settings: ((inout Settings) -> Void)? = nil, suiteName: String? = nil) {
         dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("appmodel-\(UUID().uuidString)", isDirectory: true)
         try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let blocker = dir.appendingPathComponent("blocker")
+        try! Data().write(to: blocker)
         keys = FakeKeyStore(key)
-        self.history = history ?? HistoryStore(fileURL: dir.appendingPathComponent("history.json"))
-        settingsStore = SettingsStore(fileURL: dir.appendingPathComponent("config.json"))
+        history = HistoryStore(fileURL: (historyBlocked ? blocker : dir).appendingPathComponent("history.json"))
+        let configURL = (settingsBlocked ? blocker : dir).appendingPathComponent("config.json")
         if let settings {
             var s = Settings()
             settings(&s)
-            settingsStore.save(s)
+            SettingsStore(fileURL: dir.appendingPathComponent("seed.json")).save(s)
+            if !settingsBlocked {
+                try! FileManager.default.moveItem(at: dir.appendingPathComponent("seed.json"), to: configURL)
+            }
         }
-        self.defaults = defaults ?? UserDefaults(suiteName: "appmodel-\(UUID().uuidString)")!
-        model = AppModel(engine: engine, history: self.history, settingsStore: settingsStore,
-                         keyStore: keys, summarizer: summarizer, podcasts: resolver, defaults: self.defaults)
+        settingsStore = SettingsStore(fileURL: configURL)
+        self.suiteName = suiteName ?? "appmodel-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: self.suiteName)!
+        let fetchHandler = self.fetchHandler, fetched = self.fetched
+        model = AppModel(engine: engine, history: history, settingsStore: settingsStore,
+                         keyStore: keys, summarizer: summarizer, podcasts: resolver, defaults: defaults,
+                         fetch: { request in
+                             fetched.mutate { $0.append(request) }
+                             return try await fetchHandler.get(request)
+                         })
         model.onJobFinished = { [unowned self] outcome, name in finished.append((outcome, name)) }
+    }
+
+    deinit {
+        UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        try? FileManager.default.removeItem(at: dir)
     }
 
     func file(_ name: String, bytes: Int = 5) -> URL {
@@ -380,9 +406,7 @@ private func settle() async {
     }
 
     @Test func historyWriteFailureIsReportedNotFatal() async throws {
-        let blocker = FileManager.default.temporaryDirectory.appendingPathComponent("blocker-\(UUID().uuidString)")
-        try Data().write(to: blocker)
-        let rig = Rig(history: HistoryStore(fileURL: blocker.appendingPathComponent("history.json")))
+        let rig = Rig(historyBlocked: true)
         await rig.transcribedTalk()
         #expect(rig.model.state == .transcribed)
         #expect(rig.model.transcript == "hello world")
@@ -429,7 +453,7 @@ private func settle() async {
         let id = try #require(rig.model.currentHistoryID)
         rig.model.editTranscript("hello there")
         #expect(rig.model.transcript == "hello there")
-        #expect(rig.history.get(id)!.text == "hello there")
+        await until("saved") { rig.history.get(id)?.text == "hello there" }
     }
 
     @Test func openRecentRestoresTranscriptAndSummaries() async throws {
@@ -646,15 +670,14 @@ private func settle() async {
     }
 
     @Test func collapsedAndLastChosenArePersisted() {
-        let defaults = UserDefaults(suiteName: "appmodel-\(UUID().uuidString)")!
-        let rig = Rig(defaults: defaults)
+        let rig = Rig()
         #expect(rig.model.summaryCollapsed == false)
         rig.model.toggleSummaryCollapsed()
         rig.model.chooseSummaryKind(.notes)
-        #expect(defaults.bool(forKey: "summaryCollapsed"))
-        #expect(defaults.string(forKey: "summaryKind") == "notes")
+        #expect(rig.defaults.bool(forKey: "summaryCollapsed"))
+        #expect(rig.defaults.string(forKey: "summaryKind") == "notes")
 
-        let again = Rig(defaults: defaults)
+        let again = Rig(suiteName: rig.suiteName)
         #expect(again.model.summaryCollapsed)
         #expect(again.model.lastChosenKind == .notes)
         #expect(again.model.summaryShown == .notes)
@@ -685,8 +708,10 @@ private func settle() async {
         #expect(rig.model.commands == CommandAvailability(state: .empty, settingsOpen: false))
         await rig.loadTalk()
         #expect(rig.model.commands.transcribe)
-        rig.model.settingsOpen = true
-        #expect(rig.model.commands.transcribe == false)
+        #expect(!rig.model.commands.export)
+        await rig.model.transcribe()
+        #expect(rig.model.commands.export && rig.model.commands.copy)
+        #expect(!rig.model.commands.transcribe)
     }
 
     // MARK: Late results (Review Focus 4)
@@ -825,5 +850,170 @@ private func settle() async {
         #expect(rig.model.liveSegments.isEmpty)
         #expect(rig.model.progressLabel == nil)
         #expect(rig.model.state == .transcribed)
+    }
+
+    // MARK: Fix round 1
+
+    @Test func settingsSaveFailureIsReported() {
+        let rig = Rig(settingsBlocked: true)
+        rig.model.settings.timestamps = true
+        #expect(rig.model.errorMessage == "Couldn't save your settings.")
+        #expect(rig.model.settings.timestamps)
+    }
+
+    /// A waveform that only ends when its task is cancelled, recording that it started and was cancelled.
+    private func hangingPreview(_ rig: Rig) -> (started: Locked<Int>, cancelled: Locked<Int>) {
+        let started = Locked(0), cancelled = Locked(0)
+        rig.engine.waveformHandler.set({ _ in
+            started.mutate { $0 += 1 }
+            do { try await Task.sleep(for: .seconds(30)) } catch { cancelled.mutate { $0 += 1 } }
+            throw CancellationError()
+        })
+        return (started, cancelled)
+    }
+
+    @Test func closeCancelsInFlightPreview() async {
+        let rig = Rig()
+        let (started, cancelled) = hangingPreview(rig)
+        let first = Task { _ = await rig.loadTalk() }
+        await until("preview started") { started.get == 1 }
+        #expect(cancelled.get == 0)
+        rig.model.close()
+        await until("preview cancelled") { cancelled.get == 1 }
+        await first.value
+    }
+
+    @Test func loadCancelsInFlightPreview() async {
+        let rig = Rig()
+        let (started, cancelled) = hangingPreview(rig)
+        let first = Task { await rig.model.load(.file(rig.file("a.mp3"))) }
+        await until("preview started") { started.get == 1 }
+        #expect(cancelled.get == 0)
+        rig.engine.waveformHandler.set({ _ in (sampleWaveform, URL(fileURLWithPath: "/b")) })
+        await rig.model.load(.file(rig.file("b.mp3")))
+        await until("preview cancelled") { cancelled.get == 1 }
+        await first.value
+        #expect(rig.model.media?.name == "b.mp3")
+    }
+
+    private static let youTube = "https://www.youtube.com/watch?v=abcdefghijk"
+
+    @Test func youTubeTitleComesFromOEmbed() async throws {
+        let rig = Rig()
+        rig.fetchHandler.set({ req in
+            (Data(#"{"title":"My Video","author_name":"Chan"}"#.utf8), httpResponse(req.url!, status: 200))
+        })
+        await rig.model.loadLink(Self.youTube)
+        let req = try #require(rig.fetched.get.first)
+        #expect(req.url?.absoluteString ==
+            "https://www.youtube.com/oembed?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dabcdefghijk&format=json")
+        let media = try #require(rig.model.media)
+        #expect(media.name == "My Video")
+        #expect(media.fileName == "My Video")
+        #expect(media.subtitle == "YouTube · Chan")
+        await rig.model.transcribe()
+        #expect(rig.history.list().first?.name == "My Video")
+    }
+
+    @Test func youTubeTitleFailureKeepsLink() async throws {
+        let rig = Rig()
+        rig.fetchHandler.set({ req in (Data("nope".utf8), httpResponse(req.url!, status: 404)) })
+        await rig.model.loadLink(Self.youTube)
+        #expect(rig.model.media?.name == Self.youTube)
+        #expect(rig.model.media?.subtitle == "www.youtube.com")
+
+        rig.fetchHandler.set({ _ in throw URLError(.timedOut) })
+        await rig.model.loadLink(Self.youTube)
+        #expect(rig.model.media?.name == Self.youTube)
+        #expect(rig.fetched.get.count == 2)
+    }
+
+    @Test func otherLinksDontFetchATitle() async {
+        let rig = Rig()
+        await rig.model.loadLink("https://example.com/a.mp3")
+        #expect(rig.fetched.get.isEmpty)
+    }
+
+    @Test func lateYouTubeTitleAfterAnotherLoadIsDropped() async {
+        let rig = Rig()
+        let gate = Gate()
+        rig.fetchHandler.set({ req in
+            await gate.wait()
+            return (Data(#"{"title":"Late","author_name":"X"}"#.utf8), httpResponse(req.url!, status: 200))
+        })
+        let first = Task { await rig.model.loadLink(Self.youTube) }
+        await until("fetching") { rig.fetched.get.count == 1 }
+        await rig.loadTalk()
+        await gate.open()
+        await first.value
+        await settle()
+        #expect(rig.model.media?.name == "talk.mp3")
+        #expect(rig.model.media?.subtitle == "MP3 · 0.0 MB")
+    }
+
+    @Test func editsAreDebounced() async throws {
+        let rig = Rig()
+        await rig.transcribedTalk()
+        let id = try #require(rig.model.currentHistoryID)
+        rig.model.editTranscript("h")
+        rig.model.editTranscript("he")
+        rig.model.editTranscript("hey")
+        #expect(rig.model.transcript == "hey")
+        #expect(rig.history.get(id)?.text == "hello world") // nothing written per keystroke
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(rig.history.get(id)?.text == "hello world")
+        await until("debounced write") { rig.history.get(id)?.text == "hey" }
+    }
+
+    @Test func pendingEditIsFlushedWhenLeaving() async throws {
+        let rig = Rig()
+        let other = try #require(rig.history.add(name: "B", fileName: "b", source: "/b.mp3", text: "bee"))
+        func edited(_ leave: () async -> Void) async throws {
+            await rig.transcribedTalk()
+            let id = try #require(rig.model.currentHistoryID)
+            rig.model.editTranscript("edited")
+            await leave()
+            #expect(rig.history.get(id)?.text == "edited")
+        }
+        try await edited { rig.model.close() }
+        try await edited { await rig.loadTalk() }
+        try await edited { rig.model.openRecent(other) }
+        try await edited { rig.model.beginRecording(); await rig.model.finishRecording(nil) }
+        try await edited { rig.model.flushTranscriptEdit() }
+        // The flushed edit isn't written again later onto another entry.
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(rig.history.get(other)?.text == "bee")
+    }
+
+    @Test func slowShortLinkThenAnotherLinkDoesNotLoad() async {
+        let rig = Rig()
+        let gate = Gate()
+        rig.resolver.expandHandler.set({ _ in await gate.wait(); return appleEpisodeLink })
+        let first = Task { await rig.model.loadLink("https://spotify.link/slow") }
+        await settle()
+        await rig.model.loadLink(spotifyShowLink) // refused: changes no media
+        #expect(rig.model.errorMessage == PodcastError.showLink.errorDescription)
+        await gate.open()
+        await first.value
+        #expect(rig.resolver.resolved.get.isEmpty)
+        #expect(rig.model.state == .empty)
+        #expect(rig.model.media == nil)
+        #expect(rig.model.errorMessage == PodcastError.showLink.errorDescription)
+    }
+
+    @Test func staleRunDoesNotLeaveTranscribing() async {
+        let rig = Rig()
+        let gate = Gate()
+        rig.engine.transcribeHandler.set({ _, _ in await gate.wait(); return "text" })
+        await rig.loadTalk()
+        let run = Task { await rig.model.transcribe() }
+        await until("transcribing") { rig.model.state == .transcribing }
+        rig.model.mediaGeneration += 1 // as if the media changed underneath the run
+        await gate.open()
+        await run.value
+        #expect(rig.model.state == .loaded)
+        #expect(rig.model.progressLabel == nil)
+        #expect(rig.model.transcript == "")
+        #expect(rig.history.list().isEmpty)
     }
 }
